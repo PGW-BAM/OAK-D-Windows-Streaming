@@ -1,6 +1,7 @@
 export type InferenceMode = 'none' | 'on_camera' | 'host'
 export type RecordingMode = 'video' | 'interval' | 'scheduled' | 'sequential'
 export type StereoMode = 'main_only' | 'stereo_only' | 'both'
+export type RecordCodec = 'mjpeg' | 'h264' | 'h265'
 
 export interface CameraStatus {
   id: string
@@ -20,6 +21,11 @@ export interface CameraStatus {
   mjpeg_quality: number
   resolution: string
   flip_180?: boolean
+  record_codec?: RecordCodec
+  record_bitrate_kbps?: number      // effective H.26x target, 0 for MJPEG
+  record_bitrate_auto?: boolean
+  preview_resolution?: string       // live-view size while H.26x is active
+  record_codec_error?: string | null
 }
 
 export interface BoundingBox {
@@ -69,6 +75,8 @@ export interface StreamSettingsRequest {
   resolution?: string
   stereo_mode?: StereoMode
   flip_180?: boolean
+  record_codec?: RecordCodec
+  record_bitrate_kbps?: number      // 0 = auto per resolution
 }
 
 export interface BandwidthEstimate {
@@ -83,6 +91,8 @@ export interface BandwidthEstimate {
   utilization_pct: number
   feasible: boolean
   quality_affects_bandwidth: boolean
+  record_codec?: string
+  record_bitrate_kbps?: number
 }
 
 export interface BandwidthProfile {

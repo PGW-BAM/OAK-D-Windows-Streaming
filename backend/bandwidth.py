@@ -1,4 +1,7 @@
-"""Bandwidth estimation and feasibility checking for OAK-D MJPEG streams.
+"""Bandwidth estimation and feasibility checking for OAK-D streams.
+
+MJPEG is the default. With an H.264/H.265 recording codec the camera sends
+the video stream at its configured bitrate plus a small MJPEG preview.
 
 Key finding from hardware testing: The OAK-D 4 Pro hardware MJPEG encoder
 produces nearly constant frame sizes regardless of the JPEG quality setting.
@@ -21,6 +24,9 @@ import math
 from pathlib import Path
 
 from pydantic import BaseModel
+
+from .models import RecordCodec
+from .video_codec import clamp_bitrate_kbps, default_bitrate_kbps, preview_format
 
 logger = logging.getLogger(__name__)
 
@@ -119,25 +125,40 @@ def estimate_stream_bps(
     quality: int,
     fps: int,
     stereo_mode: str = "main_only",
+    record_codec: str = "mjpeg",
+    record_bitrate_kbps: int = 0,
 ) -> float:
     """Estimate bandwidth in bits/sec for one camera at given settings.
 
     The quality parameter is accepted for API compatibility but does not
     affect the estimate (hardware encoder produces constant frame sizes).
+
+    With an H.264/H.265 ``record_codec`` the main camera costs the video
+    bitrate (``record_bitrate_kbps``, 0 = configured default) plus the
+    reduced MJPEG preview instead of a full-size MJPEG stream.
     """
-    frame_bytes = 0
+    bps = 0.0
 
     need_main = stereo_mode in ("main_only", "both")
     need_stereo = stereo_mode in ("stereo_only", "both")
 
     if need_main:
-        frame_bytes += estimate_frame_bytes(resolution)
+        codec = RecordCodec(record_codec)
+        preview_res, preview_fps = preview_format(resolution, fps, codec)
+        bps += estimate_frame_bytes(preview_res) * preview_fps * 8
+        if codec != RecordCodec.mjpeg:
+            kbps = (
+                clamp_bitrate_kbps(record_bitrate_kbps)
+                if record_bitrate_kbps > 0
+                else default_bitrate_kbps(resolution, fps)
+            )
+            bps += kbps * 1000
 
     if need_stereo:
-        # Two mono cameras (left + right)
-        frame_bytes += 2 * _STEREO_FRAME_BYTES
+        # Two mono cameras (left + right), always MJPEG at the stream fps
+        bps += 2 * _STEREO_FRAME_BYTES * fps * 8
 
-    return frame_bytes * fps * 8
+    return bps
 
 
 # ---------------------------------------------------------------------------
@@ -156,6 +177,8 @@ class BandwidthEstimate(BaseModel):
     utilization_pct: float
     feasible: bool
     quality_affects_bandwidth: bool = False  # inform the UI
+    record_codec: str = "mjpeg"
+    record_bitrate_kbps: int = 0  # effective H.26x target, 0 for MJPEG
 
 
 def check_feasibility(
@@ -164,9 +187,21 @@ def check_feasibility(
     fps: int,
     num_cameras: int,
     stereo_mode: str = "main_only",
+    record_codec: str = "mjpeg",
+    record_bitrate_kbps: int = 0,
 ) -> BandwidthEstimate:
     """Check whether a given configuration fits within the PoE bandwidth."""
-    per_cam_bps = estimate_stream_bps(resolution, quality, fps, stereo_mode)
+    per_cam_bps = estimate_stream_bps(
+        resolution, quality, fps, stereo_mode,
+        record_codec=record_codec, record_bitrate_kbps=record_bitrate_kbps,
+    )
+    effective_kbps = 0
+    if RecordCodec(record_codec) != RecordCodec.mjpeg:
+        effective_kbps = (
+            clamp_bitrate_kbps(record_bitrate_kbps)
+            if record_bitrate_kbps > 0
+            else default_bitrate_kbps(resolution, fps)
+        )
     total_bps = per_cam_bps * num_cameras
     budget_bps = USABLE_BANDWIDTH_MBPS * 1_000_000
 
@@ -182,6 +217,8 @@ def check_feasibility(
         utilization_pct=round(total_bps / budget_bps * 100, 1),
         feasible=total_bps <= budget_bps,
         quality_affects_bandwidth=False,
+        record_codec=record_codec,
+        record_bitrate_kbps=effective_kbps,
     )
 
 

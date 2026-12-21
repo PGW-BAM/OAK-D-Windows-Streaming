@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .config import settings
-from .models import RecordingMode
+from .models import RecordCodec, RecordingMode
+from .video_codec import AV_CODEC_NAMES
 
 
 @dataclass
@@ -86,11 +87,16 @@ def _ts_filename(camera_id: str, ext: str, prefix: str = "", suffix: str = "") -
 
 
 # ---------------------------------------------------------------------------
-# Video recording (MJPEG → MP4 via PyAV)
+# Video recording (camera-encoded packets → MP4 via PyAV, no re-encoding)
 # ---------------------------------------------------------------------------
 
 class VideoRecorder:
-    """Wraps a PyAV muxer to write MJPEG packets into an MP4 container.
+    """Wraps a PyAV muxer to write camera-encoded packets into an MP4 container.
+
+    ``codec`` selects which of the camera's streams is stored: MJPEG packets
+    arrive through feed(), H.264/H.265 packets through feed_encoded(). The
+    stream that doesn't match is ignored, so callers can feed both blindly.
+    H.264/H.265 recordings start on the first keyframe after start().
 
     Muxing runs on a dedicated background thread so that feed() never blocks
     the camera worker thread.  At 4K+60fps, each mux() call is a disk write
@@ -104,9 +110,11 @@ class VideoRecorder:
     def __init__(self, camera_id: str, fps: int = 20, output_dir: Path | None = None,
                  prefix: str = "", suffix: str = "",
                  metadata_provider: MetadataProvider | None = None,
-                 filename_override: str | None = None) -> None:
+                 filename_override: str | None = None,
+                 codec: RecordCodec | str = RecordCodec.mjpeg) -> None:
         self.camera_id = camera_id
         self.fps = fps
+        self.codec = RecordCodec(codec)
         self._output_dir = output_dir
         self._prefix = prefix
         self._suffix = suffix
@@ -117,7 +125,8 @@ class VideoRecorder:
         self._active = False
         self._path: Optional[Path] = None
         self._sidecar_path: Optional[Path] = None
-        # Items are (jpeg_bytes, capture_ts_s | None, seq_num | None) or None as stop sentinel.
+        # Items are (packet_bytes, capture_ts_s | None, seq_num | None,
+        # is_keyframe) or None as stop sentinel.
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=120)
         self._mux_thread: Optional[threading.Thread] = None
 
@@ -129,11 +138,14 @@ class VideoRecorder:
         )
         self._path = out_dir / fname
         self._container = av.open(str(self._path), mode="w")
-        self._stream = self._container.add_stream("mjpeg", rate=self.fps)
-        self._stream.pix_fmt = "yuvj420p"
-        # 1 ms resolution — PTS is wall-clock from the first frame, so real
-        # elapsed time is preserved regardless of actual incoming framerate
-        self._stream.time_base = Fraction(1, 1000)
+        if self.codec == RecordCodec.mjpeg:
+            self._stream = self._container.add_stream("mjpeg", rate=self.fps)
+            self._stream.pix_fmt = "yuvj420p"
+            # 1 ms resolution — PTS is wall-clock from the first frame, so real
+            # elapsed time is preserved regardless of actual incoming framerate
+            self._stream.time_base = Fraction(1, 1000)
+        # H.264/H.265: the stream is created from the first keyframe, see
+        # _add_encoded_stream().
         self._active = True
         self._mux_thread = threading.Thread(
             target=self._mux_loop,
@@ -177,12 +189,61 @@ class VideoRecorder:
         ``capture_ts_s`` and ``seq_num`` come from the DepthAI packet metadata
         so the muxer can build accurate PTS and skip duplicates.
         """
-        if not self._active:
+        if not self._active or self.codec != RecordCodec.mjpeg:
             return
         try:
-            self._queue.put_nowait((jpeg_bytes, capture_ts_s, seq_num))
+            self._queue.put_nowait((jpeg_bytes, capture_ts_s, seq_num, True))
         except queue.Full:
             logger.debug("Mux queue full for %s — frame dropped", self.camera_id)
+
+    def feed_encoded(
+        self,
+        data: bytes,
+        *,
+        codec: RecordCodec,
+        is_keyframe: bool,
+        capture_ts_s: float | None = None,
+        seq_num: int | None = None,
+    ) -> None:
+        """Non-blocking: queue one H.264/H.265 access unit (Annex-B).
+
+        Packets of a different codec than this recording are ignored — that
+        covers MJPEG recordings and a stream-settings change mid-recording.
+        """
+        if not self._active or codec != self.codec:
+            return
+        try:
+            self._queue.put_nowait((data, capture_ts_s, seq_num, is_keyframe))
+        except queue.Full:
+            # Unlike MJPEG a lost packet corrupts the picture until the next
+            # keyframe, so make it visible in the log.
+            logger.warning(
+                "Mux queue full for %s — %s packet dropped",
+                self.camera_id, self.codec.value,
+            )
+
+    def _add_encoded_stream(self, keyframe: bytes) -> None:
+        """Create the H.264/H.265 output stream from the camera's own headers.
+
+        The muxer needs the stream's parameter sets, size and pixel format
+        up front. They are read from the first keyframe by letting FFmpeg
+        parse it; a stream created by codec name instead would silently
+        instantiate a software *encoder* and store that encoder's headers
+        in the file, which don't describe the camera's stream.
+        """
+        import av
+        import io
+        with av.open(io.BytesIO(keyframe), format=AV_CODEC_NAMES[self.codec]) as probe:
+            template = probe.streams.video[0]
+            if not template.codec_context.extradata:
+                raise ValueError("keyframe carries no parameter sets")
+            stream = self._container.add_stream_from_template(template)
+        if self.codec == RecordCodec.h265:
+            # "hvc1" instead of FFmpeg's default "hev1": required by
+            # QuickTime/Safari and accepted everywhere else.
+            stream.codec_context.codec_tag = "hvc1"
+        stream.time_base = Fraction(1, 1000)
+        self._stream = stream
 
     def _mux_loop(self) -> None:
         """Drain the queue and write frames to the MP4 container.
@@ -208,6 +269,10 @@ class VideoRecorder:
         # until the next packet's PTS is known, then muxed with an explicit
         # ``duration`` derived from the gap.
         pending: tuple[Any, int] | None = None  # (av.Packet, pts)
+        # H.264/H.265 frames depend on earlier ones, so nothing is written
+        # until the first keyframe arrives.
+        waiting_for_keyframe = self.codec != RecordCodec.mjpeg
+        skipped_before_keyframe = 0
         default_frame_ms = max(1, int(round(1000 / max(1, self.fps))))
 
         def mux_pending(next_pts: int | None) -> None:
@@ -231,9 +296,35 @@ class VideoRecorder:
             item = self._queue.get()
             if item is None:  # stop sentinel
                 mux_pending(None)
+                if waiting_for_keyframe:
+                    logger.warning(
+                        "%s recording for %s received no keyframe "
+                        "(%d packet(s) discarded) — nothing was written",
+                        self.codec.value, self.camera_id, skipped_before_keyframe,
+                    )
                 break
             try:
-                jpeg_bytes, capture_ts_s, seq_num = item
+                jpeg_bytes, capture_ts_s, seq_num, is_keyframe = item
+
+                if waiting_for_keyframe:
+                    if not is_keyframe:
+                        skipped_before_keyframe += 1
+                        continue
+                    try:
+                        self._add_encoded_stream(jpeg_bytes)
+                    except Exception as exc:
+                        logger.warning(
+                            "%s: cannot start %s recording on this keyframe (%s)",
+                            self.camera_id, self.codec.value, exc,
+                        )
+                        skipped_before_keyframe += 1
+                        continue
+                    waiting_for_keyframe = False
+                    if skipped_before_keyframe:
+                        logger.debug(
+                            "%s: skipped %d packet(s) before first keyframe",
+                            self.camera_id, skipped_before_keyframe,
+                        )
 
                 # Skip duplicates / out-of-order packets emitted by the
                 # encoder under load — common cause of "same frame repeated"
@@ -269,6 +360,7 @@ class VideoRecorder:
                 packet.pts = pts
                 packet.dts = pts
                 packet.time_base = time_base
+                packet.is_keyframe = is_keyframe
                 # Mux the previous packet now that we know its real duration,
                 # then hold the new packet pending for the next iteration.
                 mux_pending(pts)
@@ -454,8 +546,10 @@ class ScheduledVideoRecorder:
         prefix: str = "",
         stereo_capture: bool = False,
         metadata_provider: MetadataProvider | None = None,
+        codec: RecordCodec | str = RecordCodec.mjpeg,
     ) -> None:
         self.camera_id = camera_id
+        self._codec = RecordCodec(codec)
         self.clip_duration_seconds = max(1.0, clip_duration_seconds)
         self.clip_interval_seconds = max(self.clip_duration_seconds + 1.0, clip_interval_seconds)
         self.fps = fps
@@ -498,6 +592,12 @@ class ScheduledVideoRecorder:
             rec = self._current_main
         if rec:
             rec.feed(jpeg_bytes, capture_ts_s=capture_ts_s, seq_num=seq_num)
+
+    def feed_encoded(self, data: bytes, **kwargs: Any) -> None:
+        with self._lock:
+            rec = self._current_main
+        if rec:
+            rec.feed_encoded(data, **kwargs)
 
     def feed_left(self, jpeg_bytes: bytes, **_: object) -> None:
         with self._lock:
@@ -545,6 +645,7 @@ class ScheduledVideoRecorder:
                 output_dir=self._output_dir, prefix=self._prefix,
                 suffix=f"sched{clip_num:04d}",
                 metadata_provider=self._metadata_provider,
+                codec=self._codec,
             )
             left_rec = VideoRecorder(
                 self.camera_id, fps=self.fps,
@@ -743,6 +844,8 @@ class SequentialRecorder:
                         filename_prefix=self._prefix,
                         fps=self.fps,
                         metadata_provider=meta_provider,
+                        # Each camera records in its own configured codec.
+                        codec=getattr(cam_worker, "record_codec", RecordCodec.mjpeg),
                     )
                 except Exception as exc:
                     logger.warning("Sequential: failed to start clip for %s: %s", cam_id, exc)
@@ -803,15 +906,24 @@ class RecordingWorker:
         metadata_provider: MetadataProvider | None = None,
         clip_duration_seconds: float = 5.0,
         clip_interval_seconds: float = 80.0,
+        codec: RecordCodec | str = RecordCodec.mjpeg,
     ) -> Path:
+        """Start a recording.
+
+        ``codec`` is the main camera's recording stream (see
+        CameraWorker.record_codec). Stereo L/R videos and interval images
+        are always MJPEG/JPEG.
+        """
         self.stop()  # ensure clean state
         self._mode = mode
+        codec = RecordCodec(codec)
         effective_fps = fps if fps is not None else settings.stream_fps
         if mode == RecordingMode.video:
             self._video = VideoRecorder(
                 self.camera_id, fps=effective_fps,
                 output_dir=output_dir, prefix=filename_prefix,
                 metadata_provider=metadata_provider,
+                codec=codec,
             )
             path = self._video.start()
             if stereo_capture:
@@ -838,9 +950,17 @@ class RecordingWorker:
                 prefix=filename_prefix,
                 stereo_capture=stereo_capture,
                 metadata_provider=metadata_provider,
+                codec=codec,
             )
             return self._scheduled.start()
         else:
+            if codec != RecordCodec.mjpeg:
+                logger.warning(
+                    "Interval images for %s come from the live preview, which "
+                    "runs at reduced resolution while %s recording is selected "
+                    "— switch the record codec to MJPEG for full-resolution stills",
+                    self.camera_id, codec.value,
+                )
             self._interval = IntervalRecorder(
                 self.camera_id, interval_seconds,
                 output_dir=output_dir, prefix=filename_prefix,
@@ -865,6 +985,13 @@ class RecordingWorker:
             self._scheduled.feed(
                 jpeg_bytes, capture_ts_s=capture_ts_s, seq_num=seq_num,
             )
+
+    def feed_encoded(self, data: bytes, **kwargs: Any) -> None:
+        """Route an H.264/H.265 packet to the active video recorder."""
+        if self._video:
+            self._video.feed_encoded(data, **kwargs)
+        if self._scheduled:
+            self._scheduled.feed_encoded(data, **kwargs)
 
     def feed_left(self, jpeg_bytes: bytes, **_: object) -> None:
         if self._video_left:

@@ -10,6 +10,8 @@ interface Props {
   totalCameras: number    // all cameras (enabled + disabled)
   disabledCameras: number // cameras turned off to free bandwidth
   stereoMode: string
+  recordCodec?: string       // 'mjpeg' | 'h264' | 'h265'
+  recordBitrateKbps?: number // 0 = auto
 }
 
 const RESOLUTIONS = ['4k', '1080p', '720p', '480p']
@@ -45,7 +47,7 @@ function barFillStyle(pct: number): React.CSSProperties {
   }
 }
 
-export function BandwidthInfo({ resolution, quality, fps, numCameras, totalCameras, disabledCameras, stereoMode }: Props) {
+export function BandwidthInfo({ resolution, quality, fps, numCameras, totalCameras, disabledCameras, stereoMode, recordCodec = 'mjpeg', recordBitrateKbps = 0 }: Props) {
   const [estimate, setEstimate] = useState<BandwidthEstimate | null>(null)
   const [matrix, setMatrix] = useState<BandwidthMatrix | null>(null)
   const [showMatrix, setShowMatrix] = useState(false)
@@ -53,10 +55,10 @@ export function BandwidthInfo({ resolution, quality, fps, numCameras, totalCamer
   // Fetch live estimate when settings change
   useEffect(() => {
     const n = Math.max(1, numCameras)
-    checkBandwidth(resolution, quality, fps, n, stereoMode)
+    checkBandwidth(resolution, quality, fps, n, stereoMode, recordCodec, recordBitrateKbps)
       .then(setEstimate)
       .catch(() => {})
-  }, [resolution, quality, fps, numCameras, stereoMode])
+  }, [resolution, quality, fps, numCameras, stereoMode, recordCodec, recordBitrateKbps])
 
   // Fetch full matrix on expand
   useEffect(() => {
@@ -67,8 +69,9 @@ export function BandwidthInfo({ resolution, quality, fps, numCameras, totalCamer
 
   if (!estimate) return null
 
-  // Find max FPS for current resolution + camera count
-  const currentMaxFps = matrix?.profiles.find(
+  // Find max FPS for current resolution + camera count (the matrix only
+  // covers MJPEG, so it says nothing about an H.264/H.265 configuration)
+  const currentMaxFps = recordCodec !== 'mjpeg' ? undefined : matrix?.profiles.find(
     (p) =>
       p.resolution === resolution &&
       p.stereo_mode === stereoMode &&
@@ -111,6 +114,13 @@ export function BandwidthInfo({ resolution, quality, fps, numCameras, totalCamer
           {' / '}
           <span style={{ color: '#888' }}>{estimate.budget_mbps} Mbps</span>
         </div>
+        {recordCodec !== 'mjpeg' && !!estimate.record_bitrate_kbps && (
+          <div>
+            {recordCodec.toUpperCase()} video:{' '}
+            <span style={{ color: '#ddd' }}>{(estimate.record_bitrate_kbps / 1000).toFixed(0)} Mbps</span>
+            {' + small MJPEG preview'}
+          </div>
+        )}
         {!estimate.feasible && currentMaxFps !== undefined && (
           <div style={{ color: '#ffaa33', marginTop: 2 }}>
             Max sustainable FPS at these settings: <strong>{currentMaxFps}</strong>

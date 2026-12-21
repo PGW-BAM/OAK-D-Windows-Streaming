@@ -98,6 +98,34 @@ Sends a `CameraControl` message to the device. All fields optional.
 
 ---
 
+## Stream Settings
+
+### `POST /api/camera/{camera_id}/stream-settings`
+### `POST /api/cameras/stream-settings`
+
+All fields optional; a change restarts the camera pipeline.
+
+```json
+{
+  "fps": 30,
+  "mjpeg_quality": 85,
+  "resolution": "4k",
+  "stereo_mode": "main_only",
+  "flip_180": false,
+  "record_codec": "h265",
+  "record_bitrate_kbps": 0
+}
+```
+
+`record_codec` is `mjpeg` (default), `h265` or `h264`; `record_bitrate_kbps`
+`0` selects the configured default for the resolution. See
+[VIDEO_CODEC.md](VIDEO_CODEC.md). `GET /api/cameras` reports `record_codec`,
+`record_bitrate_kbps`, `record_bitrate_auto`, `preview_resolution` and
+`record_codec_error` per camera. `POST /api/bandwidth/check` accepts
+`record_codec` and `record_bitrate_kbps` as well.
+
+---
+
 ## Recording
 
 ### `POST /api/camera/{camera_id}/recording/start`

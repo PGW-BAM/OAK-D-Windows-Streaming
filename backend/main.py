@@ -590,6 +590,7 @@ async def start_recording(camera_id: str, req: RecordingStartRequest) -> ApiResp
             metadata_provider,
             req.clip_duration_seconds,
             req.clip_interval_seconds,
+            worker.record_codec,
         )
     except Exception as exc:
         # Roll back recording state so the camera worker doesn't feed a broken recorder
@@ -722,6 +723,7 @@ async def start_recording_all(req: RecordingStartRequest) -> ApiResponse:
                     metadata_provider,
                     req.clip_duration_seconds,
                     req.clip_interval_seconds,
+                    worker.record_codec,
                 )
             except Exception as exc:
                 worker._recording = False
@@ -1318,7 +1320,9 @@ async def bandwidth_matrix() -> BandwidthMatrix:
 async def bandwidth_check(req: BandwidthCheckRequest) -> BandwidthEstimate:
     """Check if a specific configuration fits within PoE bandwidth."""
     return check_feasibility(
-        req.resolution, req.quality, req.fps, req.num_cameras, req.stereo_mode
+        req.resolution, req.quality, req.fps, req.num_cameras, req.stereo_mode,
+        record_codec=req.record_codec,
+        record_bitrate_kbps=req.record_bitrate_kbps,
     )
 
 

@@ -19,7 +19,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel
 
 from .camera_manager import CameraManager, CameraWorker
-from .models import RecordingMode, StreamSettingsRequest
+from .models import RecordCodec, RecordingMode, StreamSettingsRequest
 from .recording import (
     MetadataProvider,
     RecordingMetadata,
@@ -96,6 +96,8 @@ class CameraSnapshot:
     resolution: str
     stream_fps: int
     mjpeg_quality: int
+    record_codec: RecordCodec = RecordCodec.mjpeg
+    record_bitrate_kbps: int = 0  # 0 = auto
 
 
 class KreuzstossStatus(BaseModel):
@@ -205,6 +207,9 @@ class _RecordingShim:
         self._rec.feed(
             jpeg_bytes, capture_ts_s=capture_ts_s, seq_num=seq_num,
         )
+
+    def feed_encoded(self, data: bytes, **kwargs: object) -> None:
+        self._rec.feed_encoded(data, **kwargs)  # type: ignore[arg-type]
 
     def feed_left(self, _: bytes, **__: object) -> None:
         pass
@@ -385,6 +390,8 @@ class KreuzstossRunner:
                 resolution=w._resolution,
                 stream_fps=w._stream_fps,
                 mjpeg_quality=w._mjpeg_quality,
+                record_codec=w._record_codec,
+                record_bitrate_kbps=w._record_bitrate_kbps,
             ))
         # Pre-flight: enough disk space?
         free = _free_gb(self._cfg.save_dir)
@@ -403,6 +410,13 @@ class KreuzstossRunner:
     async def _apply_and_wait(
         self, worker: CameraWorker, cam_id: str, req: StreamSettingsRequest,
     ) -> None:
+        if req.record_codec is None:
+            # Re-assert the operator's codec: a snapshot step may have
+            # switched this camera to MJPEG (see _take_snapshot), and the
+            # next video step restores it in the same pipeline rebuild.
+            req = req.model_copy(
+                update={"record_codec": self._operator_codec(cam_id)}
+            )
         logger.info(
             "Kreuzstoss: %s -> resolution=%s fps=%s quality=%s",
             cam_id, req.resolution, req.fps, req.mjpeg_quality,
@@ -417,6 +431,13 @@ class KreuzstossRunner:
         # the encoder pipeline a real moment to settle so recordings aren't
         # black or under-exposed at the start.
         await self._sleep_or_stop(SETTLE_AFTER_REBUILD_S)
+
+    def _operator_codec(self, cam_id: str) -> RecordCodec:
+        """Record codec the camera had when the program started."""
+        for snap in self._snapshots:
+            if snap.cam_id == cam_id:
+                return snap.record_codec
+        return RecordCodec.mjpeg
 
     async def _record_clip(
         self,
@@ -442,6 +463,7 @@ class KreuzstossRunner:
             output_dir=self._cfg.save_dir,
             filename_override=filename,
             metadata_provider=meta_provider,
+            codec=worker.record_codec,
         )
         path = await asyncio.to_thread(rec.start)
         worker.recording_worker = _RecordingShim(rec)
@@ -469,8 +491,18 @@ class KreuzstossRunner:
         self._artifacts_total += 1
         return path
 
-    async def _take_snapshot(self, cam_id: str, suffix: str) -> Path:
+    async def _take_snapshot(self, cam_id: str, suffix: str) -> Path | None:
         worker = self._worker_for(cam_id)
+        if worker.record_codec != RecordCodec.mjpeg:
+            # With H.264/H.265 recording the JPEG stream is only a reduced
+            # preview. Stills must be full resolution, so run the camera as
+            # plain MJPEG for the snapshot.
+            await self._apply_and_wait(
+                worker, cam_id,
+                StreamSettingsRequest(record_codec=RecordCodec.mjpeg),
+            )
+            if self._stop_event.is_set():
+                return None  # stop requested during the rebuild
         # Make sure the latest frame has actually landed in the buffer.
         await self._sleep_or_stop(SETTLE_BEFORE_SNAPSHOT_S)
         data = await asyncio.to_thread(worker.capture_snapshot)
@@ -707,6 +739,8 @@ class KreuzstossRunner:
                 fps=snap.stream_fps,
                 mjpeg_quality=snap.mjpeg_quality,
                 resolution=snap.resolution,
+                record_codec=snap.record_codec,
+                record_bitrate_kbps=snap.record_bitrate_kbps,
             )
             try:
                 await asyncio.to_thread(worker.update_stream_settings, req)

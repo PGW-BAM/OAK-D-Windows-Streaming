@@ -17,6 +17,12 @@ class RecordingMode(str, Enum):
     sequential = "sequential"   # cameras take turns; IMU-gated between cycles
 
 
+class RecordCodec(str, Enum):
+    mjpeg = "mjpeg"   # every frame a full JPEG — large files, frame-exact
+    h264 = "h264"
+    h265 = "h265"     # hardware HEVC — roughly 10x smaller than MJPEG
+
+
 class StereoMode(str, Enum):
     main_only = "main_only"
     stereo_only = "stereo_only"
@@ -42,6 +48,13 @@ class CameraStatus(BaseModel):
     mjpeg_quality: int = 85
     resolution: str = "720p"
     flip_180: bool = False  # Rotate stream 180° for ceiling-mounted cameras
+    # Video recording codec. With h264/h265 the live preview (and therefore
+    # snapshots / interval images) runs at preview_resolution instead.
+    record_codec: RecordCodec = RecordCodec.mjpeg
+    record_bitrate_kbps: int = 0          # effective target; 0 for MJPEG
+    record_bitrate_auto: bool = True      # False = operator override
+    preview_resolution: str = "720p"      # equals resolution for MJPEG
+    record_codec_error: str | None = None  # set if H.26x failed → MJPEG fallback
 
 
 class CameraControlRequest(BaseModel):
@@ -70,6 +83,8 @@ class StreamSettingsRequest(BaseModel):
     resolution: str | None = None        # "4k", "1080p", "720p", "480p"
     stereo_mode: StereoMode | None = None
     flip_180: bool | None = None         # Rotate stream 180° for ceiling-mounted cameras
+    record_codec: RecordCodec | None = None   # "mjpeg", "h264", "h265"
+    record_bitrate_kbps: int | None = None    # H.26x target; 0 = auto per resolution
 
 
 class RecordingStartRequest(BaseModel):
@@ -127,6 +142,8 @@ class BandwidthCheckRequest(BaseModel):
     fps: int = 30
     num_cameras: int = 1
     stereo_mode: str = "main_only"
+    record_codec: str = "mjpeg"
+    record_bitrate_kbps: int = 0         # 0 = auto per resolution
 
 
 class ApiResponse(BaseModel):

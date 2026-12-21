@@ -28,6 +28,9 @@ Raspberry Pi 5 ─────────────────┘
 ### Windows side (complete)
 - Camera discovery, pipeline setup, MJPEG streaming, recording via DepthAI SDK
 - React frontend with draggable camera grid, controls, detection overlay
+- **Selectable recording codec** — MJPEG (default) or camera-side H.265/H.264
+  with a reduced MJPEG preview (`backend/video_codec.py`, `documentation/VIDEO_CODEC.md`).
+  Not yet verified on the real cameras — run `backend/codec_test.py` first.
 - **MQTT client** with auto-reconnect, LWT, Pydantic serialization (`backend/mqtt/client.py`)
   - Uses dedicated `SelectorEventLoop` thread for Windows compatibility
 - **Orchestrator** — move→settle→capture state machine (`backend/mqtt/orchestrator.py`)

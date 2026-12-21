@@ -53,6 +53,8 @@ function AppInner() {
           resolution: c.resolution,
           stereo_mode: c.stereo_mode,
           flip_180: c.flip_180,
+          record_codec: c.record_codec,
+          record_bitrate_kbps: c.record_bitrate_auto === false ? c.record_bitrate_kbps : 0,
           inference_mode: c.inference_mode,
         })),
       }

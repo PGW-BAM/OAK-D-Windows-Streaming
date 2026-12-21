@@ -278,6 +278,8 @@ export interface CameraSessionSnapshot {
   resolution?: string
   stereo_mode?: string
   flip_180?: boolean
+  record_codec?: string
+  record_bitrate_kbps?: number
   inference_mode?: string
   controls?: Record<string, unknown>
 }
@@ -324,6 +326,8 @@ export async function applySessionToCameras(snapshot: SessionSnapshot): Promise<
     if (cam.resolution !== undefined) streamReq.resolution = cam.resolution
     if (cam.stereo_mode !== undefined) streamReq.stereo_mode = cam.stereo_mode as never
     if (cam.flip_180 !== undefined) streamReq.flip_180 = cam.flip_180
+    if (cam.record_codec !== undefined) streamReq.record_codec = cam.record_codec as never
+    if (cam.record_bitrate_kbps !== undefined) streamReq.record_bitrate_kbps = cam.record_bitrate_kbps
     if (Object.keys(streamReq).length > 0) {
       try { await setStreamSettings(cam.id, streamReq) } catch { /* ignore */ }
     }
@@ -504,6 +508,8 @@ export async function checkBandwidth(
   fps: number,
   numCameras: number,
   stereoMode: string = 'main_only',
+  recordCodec: string = 'mjpeg',
+  recordBitrateKbps: number = 0,
 ): Promise<BandwidthEstimate> {
   const res = await fetch(`${API}/bandwidth/check`, {
     method: 'POST',
@@ -514,6 +520,8 @@ export async function checkBandwidth(
       fps,
       num_cameras: numCameras,
       stereo_mode: stereoMode,
+      record_codec: recordCodec,
+      record_bitrate_kbps: recordBitrateKbps,
     }),
   })
   return res.json()

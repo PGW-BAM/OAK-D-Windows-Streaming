@@ -23,7 +23,7 @@ import {
 } from '../hooks/useCamera'
 import { AngleTargetsPanel } from './AngleTargetsPanel'
 import { BandwidthInfo } from './BandwidthInfo'
-import type { CalibrationPoint, CameraStatus, InferenceMode, StereoMode } from '../types'
+import type { CalibrationPoint, CameraStatus, InferenceMode, RecordCodec, StereoMode } from '../types'
 
 interface Props {
   camera: CameraStatus
@@ -91,6 +91,11 @@ export function ControlPanel({ camera, allCameras, onClose, onRefresh }: Props) 
   const [mjpegQuality, setMjpegQuality] = useState(camera.mjpeg_quality)
   const [resolution, setResolution] = useState(camera.resolution)
   const [stereoMode, setStereoMode] = useState<StereoMode>(camera.stereo_mode)
+  const [recordCodec, setRecordCodec] = useState<RecordCodec>(camera.record_codec ?? 'mjpeg')
+  // H.264/H.265 target bitrate in Mbit/s; 0 = automatic for the resolution
+  const [recordBitrateMbps, setRecordBitrateMbps] = useState(
+    camera.record_bitrate_auto === false ? Math.round((camera.record_bitrate_kbps ?? 0) / 1000) : 0,
+  )
 
   const fpsMax = resolution === '4k' ? 30 : 60
   const [flip180, setFlip180] = useState(camera.flip_180 ?? false)
@@ -181,6 +186,10 @@ export function ControlPanel({ camera, allCameras, onClose, onRefresh }: Props) 
     setMjpegQuality(camera.mjpeg_quality)
     setResolution(camera.resolution)
     setStereoMode(camera.stereo_mode)
+    setRecordCodec(camera.record_codec ?? 'mjpeg')
+    setRecordBitrateMbps(
+      camera.record_bitrate_auto === false ? Math.round((camera.record_bitrate_kbps ?? 0) / 1000) : 0,
+    )
     setFlip180(camera.flip_180 ?? false)
     setInferMode(camera.inference_mode)
   }, [camera.id])
@@ -197,6 +206,8 @@ export function ControlPanel({ camera, allCameras, onClose, onRefresh }: Props) 
         resolution,
         stereo_mode: stereoMode,
         flip_180: flip180,
+        record_codec: recordCodec,
+        record_bitrate_kbps: recordBitrateMbps * 1000,
       }
       if (applyAll) {
         await setStreamSettingsAll(payload)
@@ -597,6 +608,33 @@ export function ControlPanel({ camera, allCameras, onClose, onRefresh }: Props) 
           </select>
         </label>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12 }}>
+          <span>Video recording codec</span>
+          <select value={recordCodec} onChange={(e) => setRecordCodec(e.target.value as RecordCodec)} style={selectStyle}>
+            <option value="mjpeg">MJPEG (large files, classic)</option>
+            <option value="h265">H.265 / HEVC (≈10× smaller)</option>
+            <option value="h264">H.264 (most compatible)</option>
+          </select>
+        </label>
+        {recordCodec !== 'mjpeg' && (
+          <>
+            <Slider
+              label={`Video bitrate${recordBitrateMbps === 0 ? ' (auto)' : ' Mbit/s'}`}
+              min={0} max={150} step={5}
+              value={recordBitrateMbps} onChange={setRecordBitrateMbps}
+            />
+            <div style={{ fontSize: 11, color: '#998855', marginBottom: 8 }}>
+              Live view, snapshots and interval images run at reduced
+              preview resolution while this codec is active. Recordings
+              start on the next keyframe, a fraction of a second after pressing start.
+            </div>
+          </>
+        )}
+        {camera.record_codec_error && (
+          <div style={{ fontSize: 11, color: '#ff6666', marginBottom: 8 }}>
+            {camera.record_codec_error} — camera fell back to MJPEG.
+          </div>
+        )}
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12 }}>
           <span>Stereo Cameras</span>
           <select value={stereoMode} onChange={(e) => setStereoMode(e.target.value as StereoMode)} style={selectStyle}>
             <option value="main_only">Main camera only (RGB)</option>
@@ -629,6 +667,8 @@ export function ControlPanel({ camera, allCameras, onClose, onRefresh }: Props) 
           totalCameras={allCameras.length}
           disabledCameras={allCameras.filter(c => !c.enabled).length}
           stereoMode={stereoMode}
+          recordCodec={recordCodec}
+          recordBitrateKbps={recordBitrateMbps * 1000}
         />
 
         <div style={{ fontSize: 11, color: '#666', marginBottom: 6 }}>

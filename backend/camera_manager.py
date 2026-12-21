@@ -18,10 +18,18 @@ from .models import (
     CameraStatus,
     Detection,
     InferenceMode,
+    RecordCodec,
     RecordingMode,
     RecordingStartRequest,
     StereoMode,
     StreamSettingsRequest,
+)
+
+from .video_codec import (
+    clamp_bitrate_kbps,
+    default_bitrate_kbps,
+    inspect_packet,
+    preview_format,
 )
 
 logger = logging.getLogger(__name__)
@@ -34,6 +42,11 @@ RESOLUTION_PRESETS: dict[str, tuple[int, int]] = {
 }
 
 STEREO_RESOLUTION: tuple[int, int] = (1280, 800)  # native OAK-D mono sensor
+
+_VIDEO_PROFILES = {
+    RecordCodec.h264: dai.VideoEncoderProperties.Profile.H264_HIGH,
+    RecordCodec.h265: dai.VideoEncoderProperties.Profile.H265_MAIN,
+}
 
 
 @dataclass
@@ -145,6 +158,23 @@ class CameraWorker:
         self._stereo_mode: StereoMode = StereoMode.main_only
         self._flip_180: bool = False  # Rotate 180° for ceiling-mounted cameras
 
+        # Video recording codec. With H.264/H.265 the pipeline runs two
+        # encoders on the main camera: the video encoder at full resolution
+        # for recordings, and MJPEG at a reduced preview size for the live
+        # stream. 0 kbps = use the configured default for the resolution.
+        try:
+            self._record_codec = RecordCodec(settings.record_codec)
+        except ValueError:
+            logger.warning(
+                "Unknown record_codec %r in settings — using MJPEG",
+                settings.record_codec,
+            )
+            self._record_codec = RecordCodec.mjpeg
+        self._record_bitrate_kbps: int = 0
+        self._record_codec_error: Optional[str] = None
+        # Latest VPS/SPS/PPS seen in the recording stream (see video_codec).
+        self._video_param_sets: bytes = b""
+
         # FPS tracking
         self._fps: float = 0.0
         self._latency_ms: float = 0.0
@@ -155,6 +185,7 @@ class CameraWorker:
 
         # Queues (set during pipeline build)
         self._mjpeg_queue: Optional[dai.MessageQueue] = None
+        self._video_queue: Optional[dai.MessageQueue] = None  # H.264/H.265
         self._left_mjpeg_queue: Optional[dai.MessageQueue] = None
         self._right_mjpeg_queue: Optional[dai.MessageQueue] = None
         self._det_queue: Optional[dai.MessageQueue] = None
@@ -186,6 +217,9 @@ class CameraWorker:
 
     def start(self) -> None:
         self._stop_event.clear()
+        # Cleared here (not only inside the thread) so wait_for_ready() can't
+        # return on the previous pipeline's frame right after a restart.
+        self._first_frame_event.clear()
         self._thread = threading.Thread(
             target=self._run, name=f"cam-{self.id[:8]}", daemon=True
         )
@@ -257,10 +291,50 @@ class CameraWorker:
                 encoder.setNumFramesPool(8)
             except AttributeError:
                 pass  # older DepthAI versions
+            # H.264/H.265 recording: a second, full-resolution output feeds
+            # the hardware video encoder, and the MJPEG stream above shrinks
+            # to preview size — it then only serves the live view.
+            self._video_queue = None
+            preview_res, preview_fps = self.preview_frame_size, self.preview_fps
+            if self._record_codec != RecordCodec.mjpeg:
+                video_encoder = pipeline.create(dai.node.VideoEncoder)
+                video_encoder.setDefaultProfilePreset(
+                    fps, _VIDEO_PROFILES[self._record_codec]
+                )
+                video_encoder.setRateControlMode(
+                    dai.VideoEncoderProperties.RateControlMode.VBR
+                )
+                video_encoder.setBitrateKbps(self.record_bitrate_kbps)
+                video_encoder.setKeyframeFrequency(
+                    max(1, round(fps * settings.record_keyframe_interval_s))
+                )
+                # No B-frames: packets leave the encoder in display order, so
+                # the muxer can use the capture timestamp as both PTS and DTS.
+                video_encoder.setNumBFrames(0)
+                video_output = cam.requestOutput(
+                    size=res,
+                    type=dai.ImgFrame.Type.NV12,
+                    fps=fps,
+                )
+                video_output.link(video_encoder.input)
+                self._video_queue = video_encoder.bitstream.createOutputQueue()
+                # Generous and non-blocking: a dropped packet damages the
+                # picture until the next keyframe, so give the host ~2 s of
+                # slack before anything is lost.
+                self._video_queue.setMaxSize(120)
+                self._video_queue.setBlocking(False)
+                logger.info(
+                    "Camera %s: %s recording stream %dx%d @ %d fps, %d kbps "
+                    "(preview %dx%d @ %d fps)",
+                    self.id[:8], self._record_codec.value, res[0], res[1], fps,
+                    self.record_bitrate_kbps,
+                    preview_res[0], preview_res[1], preview_fps,
+                )
+
             cam_output = cam.requestOutput(
-                size=res,
+                size=preview_res,
                 type=dai.ImgFrame.Type.NV12,
-                fps=fps,
+                fps=preview_fps,
             )
             # On-device link only — the NV12 raw frame is consumed by the
             # encoder inside the camera; the host receives only the MJPEG
@@ -292,6 +366,7 @@ class CameraWorker:
                 self._det_queue = None
         else:
             self._mjpeg_queue = None
+            self._video_queue = None
             self._control_input = None
             self._det_queue = None
 
@@ -392,6 +467,7 @@ class CameraWorker:
 
             # Reset per-pipeline state so stale queue handles are never used
             self._mjpeg_queue = None
+            self._video_queue = None
             self._left_mjpeg_queue = None
             self._right_mjpeg_queue = None
             self._det_queue = None
@@ -400,10 +476,13 @@ class CameraWorker:
             self._frame_width = 0
             self._frame_height = 0
             self._fps_counter = 0
+            self._video_param_sets = b""
             self._first_frame_event.clear()
+            device_opened = False
 
             try:
                 device = dai.Device(self.device_info)
+                device_opened = True
                 self._device = device
                 self._connected = True
 
@@ -436,6 +515,7 @@ class CameraWorker:
 
                 while not self._stop_event.is_set():
                     self._process_frame()
+                    self._process_video()
                     self._process_stereo_frames()
                     self._process_detections()
                     self._process_imu()
@@ -446,6 +526,23 @@ class CameraWorker:
             except Exception as exc:
                 if self._stop_event.is_set():
                     break
+                # The camera was reachable but the dual-encoder pipeline never
+                # produced a frame: assume this device/firmware cannot run
+                # the H.26x recording stream and fall back to plain MJPEG so
+                # the camera stays usable.
+                if (
+                    device_opened
+                    and self._record_codec != RecordCodec.mjpeg
+                    and not self._first_frame_event.is_set()
+                ):
+                    self._record_codec_error = (
+                        f"{self._record_codec.value} pipeline failed: {exc}"
+                    )
+                    logger.error(
+                        "Camera %s: %s — falling back to MJPEG recording",
+                        self.id, self._record_codec_error,
+                    )
+                    self._record_codec = RecordCodec.mjpeg
                 if attempt < _MAX_RETRIES:
                     delay = _RETRY_DELAYS[attempt]
                     logger.warning(
@@ -588,6 +685,56 @@ class CameraWorker:
 
         except Exception as exc:
             logger.debug("Frame processing error on %s: %s", self.id, exc)
+
+    def _process_video(self) -> None:
+        """Drain the H.264/H.265 recording stream and feed the recorder.
+
+        The stream runs continuously (it is small), but packets are only
+        kept while a recording is active.
+        """
+        if self._video_queue is None:
+            return
+        codec = self._record_codec
+        try:
+            # Bounded burst so a backlog can't starve the preview stream.
+            for _ in range(16):
+                pkt = self._video_queue.tryGet()
+                if pkt is None:
+                    return
+                data = bytes(pkt.getData())
+                info = inspect_packet(data, codec)
+                if info.param_sets:
+                    self._video_param_sets = info.param_sets
+                if not info.has_vcl:
+                    continue  # header-only packet — cached above
+                rec = self.recording_worker
+                if not (rec and self._recording):
+                    continue
+                if info.is_keyframe and not info.param_sets and self._video_param_sets:
+                    # Encoder sent the parameter sets only once at stream
+                    # start; a recording beginning here needs them again.
+                    data = self._video_param_sets + data
+                ts_s: float | None = None
+                seq: int | None = None
+                try:
+                    ts = pkt.getTimestampDevice()
+                    if ts is not None:
+                        ts_s = ts.total_seconds()
+                except Exception:
+                    pass
+                try:
+                    seq = int(pkt.getSequenceNum())
+                except Exception:
+                    pass
+                rec.feed_encoded(
+                    data,
+                    codec=codec,
+                    is_keyframe=info.is_keyframe,
+                    capture_ts_s=ts_s,
+                    seq_num=seq,
+                )
+        except Exception as exc:
+            logger.debug("Video stream processing error on %s: %s", self.id, exc)
 
     def _process_stereo_frames(self) -> None:
         """Pull frames from left/right stereo queues and feed to buffers + recording."""
@@ -782,9 +929,57 @@ class CameraWorker:
         """
         return self._first_frame_event.wait(timeout_s)
 
+    @property
+    def record_codec(self) -> RecordCodec:
+        return self._record_codec
+
+    @property
+    def record_frame_size(self) -> tuple[int, int]:
+        """(width, height) of the recording stream."""
+        return RESOLUTION_PRESETS.get(self._resolution, (1280, 720))
+
+    @property
+    def record_bitrate_kbps(self) -> int:
+        """Effective H.264/H.265 target bitrate (0 while recording MJPEG)."""
+        if self._record_codec == RecordCodec.mjpeg:
+            return 0
+        if self._record_bitrate_kbps > 0:
+            return clamp_bitrate_kbps(self._record_bitrate_kbps)
+        return default_bitrate_kbps(self._resolution, self._stream_fps)
+
+    @property
+    def preview_resolution(self) -> str:
+        """Resolution preset of the live MJPEG stream."""
+        return preview_format(
+            self._resolution, self._stream_fps, self._record_codec
+        )[0]
+
+    @property
+    def preview_frame_size(self) -> tuple[int, int]:
+        return RESOLUTION_PRESETS.get(self.preview_resolution, (1280, 720))
+
+    @property
+    def preview_fps(self) -> int:
+        return preview_format(
+            self._resolution, self._stream_fps, self._record_codec
+        )[1]
+
     def update_stream_settings(self, req: StreamSettingsRequest) -> None:
         """Update per-camera stream settings and restart the pipeline if needed."""
         changed = False
+        if req.record_codec is not None and req.record_codec != self._record_codec:
+            self._record_codec = req.record_codec
+            self._record_codec_error = None
+            changed = True
+        if req.record_bitrate_kbps is not None:
+            new_kbps = (
+                clamp_bitrate_kbps(req.record_bitrate_kbps)
+                if req.record_bitrate_kbps > 0 else 0
+            )
+            if new_kbps != self._record_bitrate_kbps:
+                self._record_bitrate_kbps = new_kbps
+                # Only matters to the pipeline while an H.26x stream exists.
+                changed = changed or self._record_codec != RecordCodec.mjpeg
         if req.fps is not None and req.fps != self._stream_fps:
             self._stream_fps = max(1, min(60, req.fps))
             changed = True
@@ -811,9 +1006,10 @@ class CameraWorker:
 
         if changed:
             logger.info(
-                "Stream settings changed for %s: fps=%d quality=%d res=%s stereo=%s — restarting",
+                "Stream settings changed for %s: fps=%d quality=%d res=%s stereo=%s "
+                "codec=%s — restarting",
                 self.id, self._stream_fps, self._mjpeg_quality,
-                self._resolution, self._stereo_mode.value,
+                self._resolution, self._stereo_mode.value, self._record_codec.value,
             )
             # Reset frame dimensions so they get re-detected
             self._frame_width = 0
@@ -896,6 +1092,11 @@ class CameraWorker:
             mjpeg_quality=self._mjpeg_quality,
             resolution=self._resolution,
             flip_180=self._flip_180,
+            record_codec=self._record_codec,
+            record_bitrate_kbps=self.record_bitrate_kbps,
+            record_bitrate_auto=self._record_bitrate_kbps <= 0,
+            preview_resolution=self.preview_resolution,
+            record_codec_error=self._record_codec_error,
         )
 
 
