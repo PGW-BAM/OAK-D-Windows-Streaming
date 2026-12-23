@@ -17,6 +17,7 @@ from .client import MqttClient
 from .config import mqtt_settings
 from .history import HistoryDB
 from .imu_publisher import ImuPublisher
+from .load_cycles import LoadCycleTracker
 from .models import CameraHealth, WinControllerHealth
 from .monitor import ConnectivityMonitor
 from .orchestrator import SequenceRunner
@@ -49,8 +50,9 @@ class MqttService:
             self.history,
             on_alert=self._on_alert,
         )
+        self.load_cycles = LoadCycleTracker(mqtt_settings.load_cycles.stale_after_s)
         self.orchestrator = SequenceRunner(
-            self.client, camera_manager, angle_target_manager
+            self.client, camera_manager, angle_target_manager, self.load_cycles
         )
         self.imu_publisher = ImuPublisher(self.client, camera_manager)
 
@@ -80,6 +82,7 @@ class MqttService:
             self.orchestrator.handle_drive_position,
         )
         self.imu_publisher.register_handlers(self.client)
+        self.client.on(Topics.status_load_cycles(), self.load_cycles.handle_message)
 
         # Start client (connects in background with auto-reconnect)
         await self.client.start()

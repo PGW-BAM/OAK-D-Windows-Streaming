@@ -18,6 +18,7 @@ import yaml
 
 from .client import MqttClient
 from .config import mqtt_settings
+from .load_cycles import LoadCycleTracker
 from .models import (
     CaptureSequence,
     CaptureStep,
@@ -52,8 +53,10 @@ class SequenceRunner:
         mqtt: MqttClient,
         camera_manager: CameraManager,
         angle_targets: AngleTargetManager | None = None,
+        load_cycles: LoadCycleTracker | None = None,
     ) -> None:
         self._mqtt = mqtt
+        self._load_cycles = load_cycles
         self._camera_manager = camera_manager
         self._angle_targets = angle_targets
         self._cfg = mqtt_settings.orchestration
@@ -395,6 +398,7 @@ class SequenceRunner:
             "repeat": self.current_repeat,
             "drive_a_position": pos_a.current_position if pos_a else None,
             "drive_b_position": pos_b.current_position if pos_b else None,
+            "load_cycles": self._load_cycles.current_count() if self._load_cycles else None,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 

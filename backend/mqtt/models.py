@@ -150,6 +150,22 @@ class CaptureSequence(BaseModel):
     repeat_count: int = 1
 
 
+# ── Testing machine ───────────────────────────────────────────────────────
+
+
+class LoadCycleCount(BaseModel):
+    """Load cycles applied by the fatigue testing machine.
+
+    Not to be confused with a Kreuzstoss *recording* cycle. ``count`` is the
+    absolute number since the start of the test: if the hardware counter can
+    restart at zero, the publisher has to add its own offset.
+    """
+    count: int = Field(ge=0)
+    frequency_hz: float | None = Field(default=None, ge=0)  # derived from count if missing
+    running: bool | None = None                             # derived from count if missing
+    timestamp: datetime = Field(default_factory=_now)
+
+
 # ── Alerts ────────────────────────────────────────────────────────────────
 
 

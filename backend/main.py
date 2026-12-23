@@ -532,9 +532,11 @@ def _make_metadata_provider(worker, cam_id: str) -> MetadataProvider:
     def provider() -> RecordingMetadata:
         imu = worker.get_imu_angle()
         drives: dict[str, float | None] = {}
+        load_cycles: int | None = None
         if mqtt_service is not None:
             try:
                 drives = mqtt_service.get_drive_positions(cam_id)
+                load_cycles = mqtt_service.load_cycles.current_count()
             except Exception:
                 pass
         return RecordingMetadata(
@@ -544,6 +546,7 @@ def _make_metadata_provider(worker, cam_id: str) -> MetadataProvider:
             pitch_deg=imu[1] if imu else None,
             drive_a=drives.get("drive_a"),
             drive_b=drives.get("drive_b"),
+            load_cycles=load_cycles,
         )
     return provider
 

@@ -50,10 +50,15 @@ class OrchestrationConfig(BaseModel):
     puback_timeout_s: float = 5.0
 
 
+class LoadCyclesConfig(BaseModel):
+    stale_after_s: float = 5.0
+
+
 class MqttSettings(BaseModel):
     broker: BrokerConfig = Field(default_factory=BrokerConfig)
     orchestration: OrchestrationConfig = Field(default_factory=OrchestrationConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)
+    load_cycles: LoadCyclesConfig = Field(default_factory=LoadCyclesConfig)
     health_interval_s: float = 2.0
     cam_ids: list[str] = Field(default_factory=lambda: ["cam1", "cam2"])
 

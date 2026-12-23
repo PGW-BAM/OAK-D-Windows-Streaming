@@ -91,6 +91,12 @@ class Topics:
     def event_drift(cam_id: str, axis: str = "b") -> str:
         return f"event/drift/{cam_id}/{axis}"
 
+    # ── Testing machine (counter adapter -> everyone) ─────────────────
+
+    @staticmethod
+    def status_load_cycles() -> str:
+        return "status/machine/load_cycles"
+
     # ── Wildcard subscriptions ────────────────────────────────────────
 
     CMD_DRIVES_ALL = "cmd/drives/+/#"

@@ -34,6 +34,9 @@ alerts:
   dedup_window_s: 300            # Same alert type max once per 5 min
   max_alerts_per_hour: 20
 
+load_cycles:
+  stale_after_s: 5.0             # No message for this long = counter offline, recordings get no count
+
 health_interval_s: 2.0           # Win controller health beacon interval
 
 cam_ids:

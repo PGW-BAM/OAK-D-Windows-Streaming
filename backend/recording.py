@@ -26,6 +26,7 @@ class RecordingMetadata:
     pitch_deg: float | None
     drive_a: float | None
     drive_b: float | None
+    load_cycles: int | None = None  # testing machine; None while the counter is offline
 
 
 MetadataProvider = Callable[[], RecordingMetadata]
@@ -152,11 +153,13 @@ class VideoRecorder:
                     "pitch_deg_start": meta.pitch_deg,
                     "drive_a_start": meta.drive_a,
                     "drive_b_start": meta.drive_b,
+                    "load_cycles_start": meta.load_cycles,
                     "end_timestamp": None,
                     "roll_deg_end": None,
                     "pitch_deg_end": None,
                     "drive_a_end": None,
                     "drive_b_end": None,
+                    "load_cycles_end": None,
                 }
                 self._sidecar_path = self._path.with_suffix(".json")
                 self._sidecar_path.write_text(json.dumps(sidecar, indent=2))
@@ -289,6 +292,7 @@ class VideoRecorder:
                     "pitch_deg_end": meta.pitch_deg,
                     "drive_a_end": meta.drive_a,
                     "drive_b_end": meta.drive_b,
+                    "load_cycles_end": meta.load_cycles,
                 })
                 self._sidecar_path.write_text(json.dumps(data, indent=2))
             except Exception as exc:
@@ -409,6 +413,7 @@ class IntervalRecorder:
                             "pitch_deg": meta.pitch_deg,
                             "drive_a": meta.drive_a,
                             "drive_b": meta.drive_b,
+                            "load_cycles": meta.load_cycles,
                         }
                         (self._out_dir / f"{base}.json").write_text(
                             json.dumps(sidecar, indent=2)
