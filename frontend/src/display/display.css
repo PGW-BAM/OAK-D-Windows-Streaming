@@ -1,0 +1,935 @@
+/* Dark on purpose: a bright screen next to the rig would show up in the UV recordings. */
+:root {
+  color-scheme: dark;
+  --ground: #0a161b;
+  --steel: #1b353e;
+  --hatch: #203e48;
+  --edge: #64899a;
+  --weld: #3a5e6b;
+  --ink: #f3f1ea;
+  --muted: #abc0c7;
+  --crack: #ff4d74; /* dye penetrant; nothing but cracks has this colour */
+  --condensed: 'Barlow Condensed', Bahnschrift, sans-serif;
+  font-family: Barlow, 'Segoe UI', sans-serif;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+}
+
+body {
+  margin: 0;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+  text-wrap: balance;
+}
+
+h1,
+h2 {
+  font-family: var(--condensed);
+  font-weight: 600;
+  line-height: 1.05;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.waiting {
+  display: grid;
+  place-content: center;
+  height: 100vh;
+  padding: 1rem;
+  font-size: 1.5rem;
+  color: var(--muted);
+}
+
+/* ---------- parts that look the same in both layouts ---------- */
+
+.steel,
+.counter,
+.fact {
+  /* 45° hatching marks cut material in a section drawing. "fixed" aligns it across parts. */
+  background: repeating-linear-gradient(
+      135deg,
+      var(--hatch) 0 0.12rem,
+      transparent 0.12rem 0.9rem
+    )
+    fixed var(--steel);
+}
+
+.odometer {
+  display: inline-flex;
+  font: 600 1em/1 var(--condensed);
+  white-space: nowrap;
+}
+
+.digit {
+  display: inline-flex;
+  line-height: 0.84;
+}
+
+.window {
+  width: 0.48em;
+  height: 0.84em; /* a digit is 0.7em high */
+  overflow: hidden;
+  text-align: center;
+  mask-image: linear-gradient(transparent, #000 9%, #000 91%, transparent);
+}
+
+.reel {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+/* The font sets digits slightly below the middle of the line. */
+.reel span,
+.point {
+  translate: 0 -0.05em;
+}
+
+.tile {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.tile:disabled {
+  cursor: default;
+}
+
+.tile:focus-visible {
+  outline: 0.25rem solid var(--ink);
+  outline-offset: -0.25rem;
+}
+
+.picture {
+  position: relative;
+  display: block;
+  background: var(--ground);
+}
+
+.clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  container-type: size;
+}
+
+.frame {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100cqw, 100cqh * var(--ratio));
+  aspect-ratio: var(--ratio);
+  opacity: 0;
+}
+
+.frame[data-visible='true'] {
+  opacity: 1;
+  animation: appear 0.8s ease-out;
+}
+
+.frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.cracks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.cracks path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cracks .outline {
+  stroke: var(--crack);
+  stroke-width: 26;
+  stroke-dasharray: 1 1;
+  animation: draw 1.4s ease-in-out backwards;
+}
+
+.cracks .inside {
+  stroke: #000;
+  stroke-width: 18;
+}
+
+.cracks[data-large='true'] .outline {
+  stroke-width: 23;
+  animation-delay: 2.4s; /* the bare crack first, then what the analysis found */
+}
+
+.dimension {
+  animation: appear 0.6s 3.6s ease-out backwards;
+}
+
+.cracks .dimension path {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.dimension text {
+  fill: var(--ink);
+  stroke: rgb(0 0 0 / 0.55);
+  stroke-width: 7;
+  paint-order: stroke;
+  font: 600 44px var(--condensed);
+  text-anchor: middle;
+}
+
+.weld path {
+  fill: var(--weld);
+  stroke: var(--edge);
+  stroke-width: 2;
+}
+
+.chart-box {
+  width: 100%;
+  height: 100%;
+  font-size: 0.9rem;
+}
+
+.chart-box > p {
+  font-size: 1.2em;
+  color: var(--muted);
+}
+
+.chart svg {
+  display: block;
+}
+
+.chart text {
+  fill: var(--muted);
+}
+
+.chart .axis-title {
+  fill: var(--ink);
+  font-size: 1.1em;
+  font-weight: 500;
+}
+
+.chart .grid {
+  stroke: #3a5a66;
+  stroke-width: 1;
+}
+
+.curve {
+  fill: none;
+  stroke: #7d9ca7;
+  stroke-width: 0.1em;
+  stroke-linejoin: round;
+}
+
+.curve[data-main='true'] {
+  stroke: var(--crack);
+  stroke-width: 0.2em;
+}
+
+.chart .end {
+  fill: var(--crack);
+  stroke: var(--steel);
+  stroke-width: 0.15em;
+}
+
+.chart .end-label[data-main='true'] {
+  fill: var(--ink);
+  font-weight: 500;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes draw {
+  from {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  1% {
+    opacity: 1;
+  }
+}
+
+/* ---------- narrow: phone, tablet, a small window ---------- */
+
+@media not all and (min-width: 1100px) and (min-aspect-ratio: 5/4) {
+  .stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 1100px;
+    margin: auto;
+  }
+
+  .plate,
+  .bar,
+  .weld,
+  .toe,
+  .counter h2 {
+    display: none;
+  }
+
+  header {
+    padding: 1.75rem 1.25rem 1.25rem;
+  }
+
+  header img {
+    height: 2.5rem;
+    margin-bottom: 1rem;
+  }
+
+  h1 {
+    font-size: clamp(2.1rem, 8vw, 3.25rem);
+  }
+
+  header p,
+  .about {
+    color: var(--muted);
+  }
+
+  .fact,
+  .counter {
+    padding: 0 1.25rem;
+  }
+
+  header + .fact {
+    padding-top: 1.25rem;
+  }
+
+  .counter + .fact {
+    padding: 0.75rem 1.25rem 1.5rem;
+  }
+
+  .counter {
+    font-size: clamp(3.6rem, 19vw, 7.5rem);
+  }
+
+  .counter p {
+    font-size: 0.95rem;
+    color: var(--muted);
+  }
+
+  .fact h2 {
+    font-size: 1.6rem;
+  }
+
+  .fact meter {
+    width: 100%;
+  }
+
+  .tile {
+    width: 100%;
+  }
+
+  .picture {
+    aspect-ratio: 16 / 9;
+  }
+
+  .caption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.6rem;
+    padding: 0.6rem 1.25rem 1.4rem;
+    color: var(--muted);
+  }
+
+  .caption b {
+    font-weight: 500;
+    font-size: 1.1rem;
+    color: var(--ink);
+  }
+
+  .caption .length {
+    margin-inline-start: auto;
+    font: 600 1.5rem/1.2 var(--condensed);
+    color: var(--ink);
+  }
+
+  .length[data-cracked='true']::before {
+    content: '';
+    display: inline-block;
+    width: 0.9rem;
+    height: 0.25rem;
+    margin-inline-end: 0.5rem;
+    vertical-align: 0.3em;
+    background: var(--crack);
+  }
+
+  .about {
+    padding: 0.5rem 1.25rem 1.5rem;
+    line-height: 1.5;
+  }
+
+  .status {
+    margin-top: 0.5rem;
+    min-height: 1.5em;
+    color: var(--ink);
+  }
+
+  .detail,
+  .chart {
+    padding: 1.5rem 1.25rem 0;
+    background: var(--steel);
+  }
+
+  .detail h2 {
+    font-size: 1.6rem;
+  }
+
+  .value {
+    font: 600 3.6rem/1.1 var(--condensed);
+  }
+
+  .when {
+    color: var(--muted);
+  }
+
+  .chart {
+    height: 19rem;
+    padding-bottom: 1.5rem;
+  }
+
+  @media (min-width: 620px) {
+    .stage {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      column-gap: 2px;
+    }
+
+    header,
+    .fact,
+    .counter,
+    .about,
+    .detail,
+    .chart {
+      grid-column: 1 / -1;
+    }
+
+    .chart {
+      height: 23rem;
+    }
+  }
+}
+
+/* ---------- the big screen: everything scales with its size, 1rem = 1/120 of the width ---------- */
+
+@media (min-width: 1100px) and (min-aspect-ratio: 5/4) {
+  html {
+    font-size: min(calc(100vw / 120), calc(100vh / 67.5));
+  }
+
+  body {
+    overflow: hidden;
+  }
+
+  .stage {
+    --plate: 28rem;
+    --bar: 15.75rem;
+    --leg: 5.5rem;
+    --move: 0.9s cubic-bezier(0.6, 0, 0.2, 1);
+    display: grid;
+    width: 100vw;
+    height: 100vh;
+    grid-template-columns: minmax(0, 1fr) var(--plate) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) var(--bar) minmax(0, 1fr);
+    transition:
+      grid-template-columns var(--move),
+      grid-template-rows var(--move);
+  }
+
+  /* Zoom into one corner: the cross slides away and leaves an L of steel. */
+  .stage[data-focus] {
+    --plate: 40rem;
+    --bar: 22.5rem;
+    --leg: 8rem;
+  }
+
+  .stage[data-focus^='t'] {
+    grid-template-rows: minmax(0, 1fr) var(--bar) minmax(0, 0fr);
+  }
+
+  .stage[data-focus^='b'] {
+    grid-template-rows: minmax(0, 0fr) var(--bar) minmax(0, 1fr);
+  }
+
+  .stage[data-focus$='l'] {
+    grid-template-columns: minmax(0, 1fr) var(--plate) minmax(0, 0fr);
+  }
+
+  .stage[data-focus$='r'] {
+    grid-template-columns: minmax(0, 0fr) var(--plate) minmax(0, 1fr);
+  }
+
+  .overview {
+    transition: opacity 0.5s 0.6s;
+  }
+
+  .stage[data-focus] .overview {
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+
+  .plate {
+    grid-area: 1 / 2 / 4 / 3;
+  }
+
+  .bar {
+    grid-area: 2 / 1 / 3 / 4;
+  }
+
+  /* ----- texts on the steel ----- */
+
+  header {
+    grid-area: 1 / 2;
+    width: 28rem;
+    justify-self: center;
+    padding: 2.6rem 2rem 0;
+    text-align: center;
+  }
+
+  header img {
+    max-height: 4rem;
+    max-width: 18rem;
+    margin-bottom: 1.2rem;
+  }
+
+  h1 {
+    font-size: var(--fit);
+  }
+
+  header p {
+    margin-top: 0.8rem;
+    font-size: var(--fit);
+    color: var(--muted);
+  }
+
+  .about {
+    grid-area: 3 / 2;
+    width: 28rem;
+    place-self: end center;
+    padding: 0 2rem 2.4rem;
+    text-align: center;
+    font-size: 1.7rem;
+    line-height: 1.35;
+    color: var(--muted);
+  }
+
+  .status {
+    margin-top: 0.9rem;
+    min-height: 1.35em;
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .counter,
+  .fact {
+    background: none;
+  }
+
+  .counter {
+    grid-area: 2 / 2;
+    place-self: center;
+    position: relative;
+    font-size: 12.5rem;
+    transition: scale var(--move);
+  }
+
+  .stage[data-focus] .counter {
+    scale: 0.7;
+  }
+
+  .counter p {
+    position: absolute;
+    inset: 100% -10rem auto;
+    text-align: center;
+    font-size: 1.5rem;
+    color: var(--muted);
+  }
+
+  .counter h2 {
+    position: absolute;
+    inset: auto -10rem 100%;
+    text-align: center;
+    font-size: 4rem;
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+
+  .stage[data-focus] .counter h2 {
+    opacity: 1;
+    transition: opacity 0.5s 0.8s;
+  }
+
+  .stage[data-focus] .counter p {
+    font-size: 2.2rem;
+  }
+
+  .fact {
+    grid-area: 2 / 1;
+    align-self: center;
+    width: 31rem;
+    padding-inline-start: 3rem;
+  }
+
+  .counter + .fact {
+    grid-column: 3;
+    justify-self: end;
+    padding-inline: 0 3rem;
+    text-align: end;
+  }
+
+  .fact h2 {
+    font-size: 4rem;
+  }
+
+  .fact p {
+    margin-top: 0.4rem;
+    font-size: 1.75rem;
+    line-height: 1.3;
+    color: var(--muted);
+  }
+
+  .fact meter {
+    width: 100%;
+    margin-top: 0.8rem;
+  }
+
+  /* ----- videos ----- */
+
+  .quadrant {
+    position: relative;
+    overflow: hidden;
+  }
+
+  [data-corner='tl'].quadrant {
+    grid-area: 1 / 1;
+  }
+
+  [data-corner='tr'].quadrant {
+    grid-area: 1 / 3;
+  }
+
+  [data-corner='bl'].quadrant {
+    grid-area: 3 / 1;
+  }
+
+  [data-corner='br'].quadrant {
+    grid-area: 3 / 3;
+  }
+
+  .tiles {
+    display: grid;
+    width: 100%;
+    height: 100%;
+    grid-template-columns: repeat(var(--columns), 1fr);
+    grid-auto-rows: 1fr;
+    gap: 2px;
+  }
+
+  .stage[data-focus] .tiles:has([aria-pressed='true']) {
+    grid-template-columns: 1fr;
+
+    .tile[aria-pressed='false'] {
+      display: none;
+    }
+  }
+
+  .tile {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+
+  .picture {
+    width: 100%;
+    height: 100%;
+  }
+
+  .caption {
+    position: absolute;
+    display: flex;
+    align-items: baseline;
+    gap: 0.9rem;
+    padding: 0.45rem 1.1rem 0.6rem;
+    background: rgb(10 22 27 / 0.72);
+    font-size: 1.6rem;
+    white-space: nowrap;
+    color: var(--muted);
+  }
+
+  .stage:not([data-focus]) [data-several='true'] .caption {
+    font-size: 1.15rem;
+  }
+
+  .caption b {
+    font-weight: 500;
+    font-size: 1.2em;
+    color: var(--ink);
+  }
+
+  .caption .length {
+    display: none;
+  }
+
+  [data-corner^='t'] .caption {
+    top: 0;
+  }
+
+  [data-corner^='b'] .caption {
+    bottom: 0;
+  }
+
+  [data-corner$='l'] .caption {
+    left: 0;
+  }
+
+  [data-corner$='r'] .caption {
+    right: 0;
+  }
+
+  /* ----- welds and cracks, drawn for the top left corner and mirrored for the others ----- */
+
+  .weld {
+    position: absolute;
+    width: var(--leg);
+    height: var(--leg);
+    transition:
+      width var(--move),
+      height var(--move);
+  }
+
+  [data-corner^='t'] .weld {
+    bottom: -1px;
+  }
+
+  [data-corner^='b'] .weld {
+    top: -1px;
+  }
+
+  [data-corner$='l'] .weld {
+    right: -1px;
+  }
+
+  [data-corner$='r'] .weld {
+    left: -1px;
+  }
+
+  [data-corner='tr'] .weld {
+    scale: -1 1;
+  }
+
+  [data-corner='bl'] .weld {
+    scale: 1 -1;
+  }
+
+  [data-corner='br'] .weld {
+    scale: -1 -1;
+  }
+
+  .toe {
+    display: flex;
+    flex-direction: column;
+    width: 13rem;
+  }
+
+  .toe p {
+    padding-inline: 1.4rem;
+    font: 600 3.4rem/1.15 var(--condensed);
+  }
+
+  .toe[data-cracked='false'] p {
+    font-size: 2.1rem;
+    font-weight: 500;
+    color: var(--muted);
+  }
+
+  .toe svg {
+    width: 9rem;
+    height: 2.16rem;
+    fill: var(--crack);
+  }
+
+  .toe[data-cracked='false'] svg {
+    visibility: hidden;
+  }
+
+  .toe[data-corner^='t'] {
+    grid-area: 1 / 2;
+    align-self: end;
+    margin-bottom: calc(var(--leg) - 1.08rem);
+  }
+
+  .toe[data-corner^='b'] {
+    grid-area: 3 / 2;
+    align-self: start;
+    flex-direction: column-reverse;
+    margin-top: calc(var(--leg) - 1.08rem);
+  }
+
+  .toe[data-corner$='l'] {
+    justify-self: start;
+  }
+
+  .toe[data-corner$='r'] {
+    justify-self: end;
+    align-items: end;
+    text-align: end;
+
+    svg {
+      scale: -1 1;
+    }
+  }
+
+  .stage[data-focus] .toe {
+    opacity: 0;
+  }
+
+  .stage[data-focus='tl'] .toe[data-corner='tl'],
+  .stage[data-focus='tr'] .toe[data-corner='tr'],
+  .stage[data-focus='bl'] .toe[data-corner='bl'],
+  .stage[data-focus='br'] .toe[data-corner='br'] {
+    opacity: 1;
+  }
+
+  /* ----- texts and curve of the large view, at their final place from the start ----- */
+
+  .detail,
+  .chart {
+    position: absolute;
+    animation: appear 0.5s 0.8s ease-out backwards;
+  }
+
+  .detail {
+    display: flex;
+    flex-direction: column;
+    width: 40rem;
+    height: calc(100vh - 22.5rem);
+    padding: 3.6rem 3rem;
+  }
+
+  .detail h2 {
+    font-size: 3.4rem;
+    color: var(--muted);
+  }
+
+  .value {
+    margin-top: 0.4rem;
+    font: 600 7.5rem/1 var(--condensed);
+  }
+
+  [data-measured='true'] .value {
+    font-size: 10.5rem;
+  }
+
+  .meaning {
+    margin-top: 0.8rem;
+    font-size: 2.4rem;
+    line-height: 1.25;
+  }
+
+  .when {
+    margin-top: 1.6rem;
+    font-size: 1.75rem;
+    line-height: 1.35;
+    color: var(--muted);
+  }
+
+  .chart {
+    width: calc(100vw - 40rem);
+    height: 22.5rem;
+    padding: 2rem 1rem 1.6rem 3rem;
+  }
+
+  .chart-box {
+    font-size: 1.45rem;
+  }
+
+  [data-focus^='t'] > .detail {
+    top: 0;
+  }
+
+  [data-focus^='b'] > .detail {
+    bottom: 0;
+    justify-content: end;
+  }
+
+  [data-focus$='l'] > .detail {
+    right: 0;
+  }
+
+  [data-focus$='r'] > .detail {
+    left: 0;
+  }
+
+  [data-focus^='t'] > .chart {
+    bottom: 0;
+  }
+
+  [data-focus^='b'] > .chart {
+    top: 0;
+  }
+
+  [data-focus$='l'] > .chart {
+    left: 0;
+  }
+
+  [data-focus$='r'] > .chart {
+    right: 0;
+  }
+}
+
+meter {
+  display: block;
+  height: 0.7rem;
+  border: 0;
+  background: var(--ground);
+  appearance: none;
+}
+
+meter::-webkit-meter-bar {
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: var(--ground);
+}
+
+meter::-webkit-meter-optimum-value {
+  border-radius: 0;
+  background: var(--ink);
+}
+
+meter::-moz-meter-bar {
+  background: var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation-duration: 1ms !important; /* the clip change waits for the end of an animation */
+    animation-delay: 0s !important;
+  }
+}

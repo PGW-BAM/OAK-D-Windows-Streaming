@@ -37,8 +37,11 @@ class MqttClient:
         await client.stop()
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, announce_offline: bool = True) -> None:
+        """``announce_offline=False`` is for listeners such as the showcase display:
+        without it their disconnect would report the Windows controller as offline."""
         self._cfg = mqtt_settings.broker
+        self._announce_offline = announce_offline
         self._handlers: list[tuple[str, MessageHandler]] = []
         self._client: aiomqtt.Client | None = None
         self._connected_flag = threading.Event()
@@ -134,7 +137,11 @@ class MqttClient:
     def _thread_entry(self) -> None:
         """Entry point for the dedicated MQTT thread."""
         asyncio.set_event_loop(self._mqtt_loop)
-        self._mqtt_loop.run_until_complete(self._run_loop())
+        try:
+            self._mqtt_loop.run_until_complete(self._run_loop())
+        except RuntimeError:
+            if not self._stopping:  # stop() ends the loop on purpose
+                raise
 
     async def _run_loop(self) -> None:
         """Connection loop with exponential backoff reconnect."""
@@ -142,11 +149,15 @@ class MqttClient:
 
         while not self._stopping:
             try:
-                lwt = aiomqtt.Will(
-                    topic=Topics.health_win(),
-                    payload=json.dumps({"online": False}),
-                    qos=0,
-                    retain=False,
+                lwt = (
+                    aiomqtt.Will(
+                        topic=Topics.health_win(),
+                        payload=json.dumps({"online": False}),
+                        qos=0,
+                        retain=False,
+                    )
+                    if self._announce_offline
+                    else None
                 )
                 async with aiomqtt.Client(
                     hostname=self._cfg.host,

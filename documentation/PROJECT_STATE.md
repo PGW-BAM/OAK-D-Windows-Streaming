@@ -34,6 +34,7 @@ A full-stack multi-camera OAK-D 4 Pro browser streaming dashboard, implementing 
 ```
 OAK-D_streaming/
 ├── start.bat                  # Double-click to run — activates .venv and starts backend
+├── start_display.bat          # Double-click for the visitor screen (port 8100)
 ├── run.py                     # Uvicorn entry point (port 8000)
 ├── pyproject.toml             # uv project + dependency declarations
 ├── uv.lock                    # Pinned dependency lockfile
@@ -48,6 +49,7 @@ OAK-D_streaming/
 │   ├── camera_manager.py      # CameraManager + CameraWorker (thread-per-camera)
 │   ├── recording.py           # VideoRecorder, IntervalRecorder, RecordingWorker
 │   ├── main.py                # FastAPI app + all API endpoints + lifespan
+│   ├── showcase/              # Visitor screen: own read-only process
 │   └── mqtt/                  # MQTT drive sync integration
 │       ├── __init__.py
 │       ├── models.py          # 14 Pydantic MQTT message types (commands, status, health, errors)
@@ -58,11 +60,13 @@ OAK-D_streaming/
 │       ├── monitor.py         # Real-time component health tracking + threshold alerting
 │       ├── history.py         # SQLite connectivity + alert history (24h rolling)
 │       ├── alerts.py          # Email alerts via aiosmtplib + Jinja2 templates
+│       ├── load_cycles.py     # Latest load-cycle count of the testing machine
 │       └── service.py         # Top-level facade wiring all MQTT subsystems
 │
 ├── config/
 │   ├── mqtt.yaml              # Broker host/port, orchestration timeouts, SMTP, alert thresholds
 │   ├── monitoring.yaml        # Component health definitions, overlay settings
+│   ├── showcase.yaml          # Visitor screen: texts, positions, monitor
 │   ├── sequences/             # Capture sequence YAML definitions
 │   │   └── example_grid_scan.yaml
 │   └── email_templates/
@@ -94,6 +98,7 @@ OAK-D_streaming/
     ├── PROJECT_STATE.md       # ← you are here
     ├── ARCHITECTURE.md        # Detailed system architecture
     ├── API_REFERENCE.md       # All REST + WebSocket endpoints
+    ├── SHOWCASE_DISPLAY.md    # Visitor screen: setup, counter and crack analysis interfaces
     └── KNOWN_ISSUES.md        # Known issues and next steps
 ```
 
@@ -110,6 +115,12 @@ Or from a terminal:
 python -m uv run python run.py
 ```
 Backend listens on `http://0.0.0.0:8000`. Opens browser to `http://localhost:8000` to see the pre-built React frontend.
+
+### Visitor screen
+```bat
+start_display.bat          # add --demo to try it without the rig
+```
+See `SHOWCASE_DISPLAY.md`.
 
 ### Frontend dev server (hot reload)
 ```bash

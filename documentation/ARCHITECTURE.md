@@ -226,7 +226,21 @@ All MQTT topics defined as static methods on `Topics` class — never hardcoded 
 Topics.cmd_move("cam1")           # "cmd/drives/cam1/move"
 Topics.health_pi()                # "health/pi"
 Topics.status_drive_position("cam2")  # "status/drives/cam2/position"
+Topics.status_load_cycles()       # "status/machine/load_cycles"
 ```
+
+### Load cycles (`load_cycles.py`)
+
+`LoadCycleTracker` keeps the latest count of the testing machine. Recordings store it as
+`load_cycles_start` / `load_cycles_end`. The contract for the counter hardware is in
+`SHOWCASE_DISPLAY.md`. Not to be confused with a Kreuzstoss *cycle*, which is one recording pass.
+
+---
+
+## Showcase Display (`backend/showcase/`)
+
+A separate, read-only process on port 8100 for visitors, see `SHOWCASE_DISPLAY.md`. It shares the
+MQTT client and the sidecar files with the camera app, but no memory and no cameras.
 
 ---
 

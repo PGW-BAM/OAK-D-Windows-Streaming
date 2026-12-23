@@ -1,0 +1,47 @@
+# Showcase display (start_display.bat): what visitors see on the big screen.
+# The display is its own process. It only reads recordings and never controls the rig.
+
+title: "Schwingversuch am Kreuzstoß"
+specimen: null                    # null = name of the recordings folder, e.g. "P02"
+intro: >-                         # what visitors are looking at, about 90 characters fit
+  Zwei Kameras suchen an vier Schweißnähten nach Rissen,
+  während die Probe belastet wird.
+target_cycles: null               # e.g. 2000000 shows the progress towards it; null = no target
+logo: null                        # image next to this file, e.g. "logo.svg"
+
+recordings_dir: null              # null = folder of the running Kreuzstoss program
+camera_app_url: "http://127.0.0.1:8000"   # shows "camera 1 is recording"; null = off
+scan_interval_s: 5.0
+
+# One video per position. A recording belongs to the position whose angle is closest to the
+# roll angle in its .json sidecar. PLACEHOLDER angles (weld toe seen at 45 degrees): find the
+# real ones with   .venv\Scripts\python.exe -m backend.showcase --angles
+#   side: front | back      column on the screen
+#   spot: top | bottom      weld toe above / below the cross plate in the drawing
+# Optional per position: roll_tolerance_deg (15), drive_a + drive_a_tolerance (5) if two
+# positions share an angle, rotate_180 (false). Leave out roll_deg if a camera never tilts.
+positions:
+  - {id: front_top,    label: "Vorne oben",   cam_id: cam1, side: front, spot: top,    roll_deg: -135}
+  - {id: front_bottom, label: "Vorne unten",  cam_id: cam1, side: front, spot: bottom, roll_deg: -45}
+  - {id: back_top,     label: "Hinten oben",  cam_id: cam2, side: back,  spot: top,    roll_deg: 45}
+  - {id: back_bottom,  label: "Hinten unten", cam_id: cam2, side: back,  spot: bottom, roll_deg: 135}
+
+scenes:
+  overview_s: 40                  # all positions
+  focus_s: 14                     # then each position in large, one after the other
+
+# Browsers cannot play the recorded MJPEG files, so the display makes small H.264 copies.
+preview:
+  width: 1280
+  max_fps: 30
+  crf: 23                         # lower = better picture, larger file
+  cache_dir: "data/showcase"
+
+server:
+  host: "127.0.0.1"               # "0.0.0.0" if the browser runs on another device
+  port: 8100
+
+# start_display.bat opens Microsoft Edge in full screen on the monitor at this point of the desktop.
+browser:
+  left: 0                         # e.g. 1920 = second monitor, right of a Full HD main monitor
+  top: 0
