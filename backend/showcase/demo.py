@@ -195,7 +195,8 @@ class _Weld:
         if crack is None:
             return ClipAnalysis(cracks=[])
         first, last, length = crack
-        scatter = 1 + 0.02 * math.sin(count * 0.37 + self.seed)  # measured, not calculated
+        # The curve looks measured, not calculated. But no crack shrinks in front of the visitors.
+        scatter = 1 + 0.02 * math.sin(count * 0.37 + self.seed) if count < COUNT_AT_START else 1
         columns = np.unique(np.linspace(first, last, max(2, min(60, last - first))).astype(int))
         return ClipAnalysis(cracks=[Crack(
             length_mm=round(length * scatter, 1),

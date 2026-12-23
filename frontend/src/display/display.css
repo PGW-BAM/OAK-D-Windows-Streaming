@@ -285,6 +285,10 @@ h2 {
     margin: auto;
   }
 
+  .fact meter {
+    margin-top: 0.4rem;
+  }
+
   .plate,
   .bar,
   .weld,
@@ -454,6 +458,7 @@ h2 {
     display: grid;
     width: 100vw;
     height: 100vh;
+    overflow: clip; /* what is folded away must not cause scroll bars */
     grid-template-columns: minmax(0, 1fr) var(--plate) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) var(--bar) minmax(0, 1fr);
     transition:
