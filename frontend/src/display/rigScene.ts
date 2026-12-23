@@ -310,7 +310,7 @@ export class RigScene {
       labels.set(id, {
         x: (left + right) / 2 < middle ? mix(left, right, 0.75) : mix(left, right, 0.25),
         y: mix(Math.max(...ys) + gap, Math.min(...ys) - gap, head.above),
-        opacity: shown,
+        opacity: shown * clamp(Math.abs(head.above - 0.5) * 4 - 1, 0, 1), // not in passing
       })
     }
     for (const { userData } of this.cracks.children) {

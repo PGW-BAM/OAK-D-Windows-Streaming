@@ -275,6 +275,10 @@ h2 {
   font-weight: 500;
 }
 
+.view {
+  overflow: clip; /* the labels start far outside, they must not make the page larger */
+}
+
 .model canvas {
   display: block;
   width: 100%;
@@ -1062,7 +1066,7 @@ h2 {
     flex-direction: column;
     width: 38rem;
     padding: 3.4rem 0 3rem 3rem;
-    opacity: calc(3 * var(--arrived, 1) - 1.5); /* once the cross has left this place */
+    opacity: calc(5 * var(--arrived, 1) - 4); /* once nothing passes behind it any more */
     pointer-events: none;
   }
 
