@@ -28,7 +28,7 @@ positions:
 
 scenes:
   overview_s: 40                  # all positions
-  focus_s: 14                     # then each position in large, one after the other
+  focus_s: 14                     # then one position in large, the next one after the next overview
 
 # Browsers cannot play the recorded MJPEG files, so the display makes small H.264 copies.
 preview:
