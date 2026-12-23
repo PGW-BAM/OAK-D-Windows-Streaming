@@ -89,7 +89,7 @@ function Layer({ clip, rotate180, large, visible, onReady, onFadedIn }: LayerPro
           cracks={clip.cracks}
           ratio={ratio}
           rotate180={rotate180}
-          large={large}
+          view={large ? 'large' : 'small'}
         />
       )}
     </span>

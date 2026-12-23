@@ -3,7 +3,7 @@
 Sources, all of them optional:
 
 * recordings folder   -> latest clip and crack results per position (``ClipIndex``)
-* MQTT                -> load cycles of the testing machine, moving drives
+* MQTT                -> load cycles of the testing machine, moving drives, camera angles
 * camera app (HTTP)   -> which camera is recording
 
 A missing source leaves a gap on the display, it never stops it.
@@ -27,12 +27,13 @@ from pydantic import BaseModel, ValidationError
 from backend.kreuzstoss_store import load_kreuzstoss_config
 from backend.mqtt.client import MqttClient
 from backend.mqtt.load_cycles import LoadCycleTracker
-from backend.mqtt.models import DrivePosition
+from backend.mqtt.models import DrivePosition, IMUAngle
 from backend.mqtt.topics import Topics
 
-from .clips import Candidate, ClipIndex, Crack, thin_out
-from .config import REPO_ROOT, PositionConfig, ScenesConfig, ShowcaseSettings
+from .clips import Candidate, ClipIndex, Crack, angle_between, thin_out
+from .config import REPO_ROOT, ModelConfig, PositionConfig, ScenesConfig, ShowcaseSettings
 from .preview import make_preview
+from .timelapse import Timelapse, TimelapseMaker, still_folder
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +43,12 @@ _RETRY_S = 10.0
 _STORE_COUNT_EVERY_S = 30.0
 _STATUS_POLL_S = 2.0
 _MOVE_TIMEOUT_S = 60.0     # a drive that "moves" longer has lost its connection
+_ANGLE_FRESH_S = 5.0       # the camera app sends two angles per second
+_USUAL_TILT_DEG = 45.0
 _KEEP_PREVIEWS_S = 600.0   # browsers may still be playing a replaced clip
-_PREVIEW_NAME = re.compile(r"[0-9a-f]{16}_\d+_[\d.]+_\d+\.mp4")
+_PREVIEW_NAME = re.compile(
+    r"[0-9a-f]{16}_(\d+_[\d.]+_\d+\.mp4|timelapse\.mp4|timelapse\.json)"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +74,12 @@ class ClipState(BaseModel):
     cracks_drawn_in: bool
 
 
+class TimelapseState(BaseModel):
+    id: str
+    url: str
+    data_url: str
+
+
 class CurvePoint(BaseModel):
     time: float  # seconds since the epoch
     load_cycles: int | None
@@ -83,7 +94,15 @@ class PositionState(BaseModel):
     spot: str
     rotate_180: bool
     clip: ClipState | None
+    timelapse: TimelapseState | None
     curve: list[CurvePoint]
+
+
+class CameraState(BaseModel):
+    cam_id: str
+    side: str
+    tilt_deg: float  # 0 = level, positive = looks up
+    live: bool       # False = nobody measures it right now, angle of the last recording
 
 
 class Activity(BaseModel):
@@ -103,7 +122,9 @@ class ShowcaseState(BaseModel):
     clip_count: int
     analysed_count: int
     activity: Activity
+    cameras: list[CameraState]
     scenes: ScenesConfig
+    model: ModelConfig
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +153,7 @@ class Showcase:
         self._app_save_dir: str | None = None
         self._http: httpx.AsyncClient | None = None
         self._moving: dict[tuple[str, str], float] = {}  # (cam_id, axis) -> since
+        self._rolls: dict[str, tuple[float, float]] = {}  # cam_id -> roll angle, time
 
         self._index = ClipIndex(self.recordings_dir(), settings.positions)
         self._index_updated = asyncio.Event()
@@ -140,7 +162,8 @@ class Showcase:
         self._previews = settings.preview.cache_dir / "previews"
         self._shown: dict[str, _Shown] = {}
         self._attempts: dict[str, int] = {}
-        self._files: dict[str, Path] = {}  # clip id -> preview, what the browser may ask for
+        self._files: dict[str, Path] = {}  # name -> file, what the browser may ask for
+        self._timelapses = self._timelapse_makers()
 
         self._count_file = settings.preview.cache_dir / "last_count.json"
         self._stored_count: tuple[int, float] | None = None  # count, wall clock time
@@ -159,19 +182,23 @@ class Showcase:
             clip_count=self._index.clip_count,
             analysed_count=self._index.analysed_count,
             activity=self._activity(),
+            cameras=self._cameras(),
             scenes=s.scenes,
+            model=s.model,
         )
 
-    def preview_file(self, clip_id: str) -> Path | None:
-        return self._files.get(clip_id)
+    def file(self, name: str) -> Path | None:
+        return self._files.get(name)
 
     def _position(self, p: PositionConfig) -> PositionState:
         shown = self._shown.get(p.id)
+        maker = self._timelapses.get(p.id)
         curve = thin_out(self._index.growth.get(p.id, []), _CURVE_POINTS)
         return PositionState(
             id=p.id, label=p.label, cam_id=p.cam_id, side=p.side, spot=p.spot,
             rotate_180=p.rotate_180,
-            clip=_clip_state(shown.candidate) if shown else None,
+            clip=_clip_state(shown) if shown else None,
+            timelapse=_timelapse_state(maker.current) if maker and maker.current else None,
             curve=[
                 CurvePoint(
                     time=point.recorded_at.timestamp(),
@@ -215,12 +242,30 @@ class Showcase:
             next_cycle_in_s=status.get("interval_remaining_s") if status.get("running") else None,
         )
 
+    def _cameras(self) -> list[CameraState]:
+        now = time.monotonic()
+        cameras = []
+        for cam_id in dict.fromkeys(p.cam_id for p in self.settings.positions):
+            positions = [p for p in self.settings.positions if p.cam_id == cam_id]
+            roll, at = self._rolls.get(cam_id, (None, 0.0))
+            live = roll is not None and now - at < _ANGLE_FRESH_S
+            if not live:
+                clips = [s.candidate.clip for p in positions if (s := self._shown.get(p.id))]
+                latest = max(clips, key=lambda clip: clip.recorded_at, default=None)
+                roll = latest.roll_deg if latest else None
+            cameras.append(CameraState(
+                cam_id=cam_id, side=positions[0].side, live=live,
+                tilt_deg=round(tilt(positions, roll), 1),
+            ))
+        return cameras
+
     # ---------------------- background work ----------------------
     async def run(self) -> None:
         """Runs until cancelled."""
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(_forever("Reading the recordings", self._update_index))
             tasks.create_task(_forever("Making previews", self._update_previews))
+            tasks.create_task(_forever("Making time-lapses", self._update_timelapses))
             if self._demo is not None:
                 tasks.create_task(self._demo(self))
                 return
@@ -236,6 +281,7 @@ class Showcase:
             logger.info("Showing the recordings in %s", root)
             self._index = ClipIndex(root, self.settings.positions)
             self._shown.clear()
+            self._timelapses = self._timelapse_makers()
             self._stored_count = self._load_count()
             if self.tracker.current_count() is None:
                 self.tracker.reset()  # an old count belongs to the previous specimen
@@ -287,15 +333,41 @@ class Showcase:
             if index is not self._index:
                 return  # the folder changed meanwhile
             if shown is not None:
-                with contextlib.suppress(OSError):
-                    os.utime(shown.preview)  # _KEEP_PREVIEWS_S starts now
-            self._files[candidate.id] = target
+                _touch(shown.preview)
+            self._files[target.name] = target
             self._shown[position_id] = _Shown(candidate, target)
             return
 
+    def _timelapse_makers(self) -> dict[str, TimelapseMaker]:
+        seconds, cfg = self.settings.scenes.timelapse_s, self.settings.preview
+        if seconds == 0:
+            return {}
+        stills = still_folder(cfg.cache_dir, self._index.root)
+        return {
+            p.id: TimelapseMaker(stills, self._previews, seconds, cfg)
+            for p in self.settings.positions
+        }
+
+    async def _update_timelapses(self) -> float:
+        index = self._index
+        for position_id, maker in self._timelapses.items():
+            old = maker.current
+            while await asyncio.to_thread(maker.step, index.history.get(position_id, [])):
+                if index is not self._index:
+                    return 0.0  # the folder changed meanwhile
+            new = maker.current
+            if new is not None and new is not old:
+                self._files |= {path.name: path for path in (new.video, new.data)}
+                if old is not None:
+                    _touch(old.video, old.data)
+        return self.settings.scan_interval_s
+
     def _clean_previews(self) -> None:
         in_use = {shown.preview for shown in self._shown.values()}
-        for path in self._previews.glob("*.mp4"):
+        for maker in self._timelapses.values():
+            if maker.current is not None:
+                in_use |= {maker.current.video, maker.current.data}
+        for path in self._previews.glob("*"):
             if not _PREVIEW_NAME.fullmatch(path.name):
                 continue  # not ours
             try:
@@ -321,6 +393,7 @@ class Showcase:
         client = MqttClient(announce_offline=False)
         client.on(Topics.status_load_cycles(), self.tracker.handle_message)
         client.on(Topics.STATUS_DRIVES_ALL, self.handle_drive_position)
+        client.on(Topics.TELEMETRY_IMU_ALL, self.handle_imu)
         await client.start()
         try:
             await asyncio.Event().wait()  # until cancelled
@@ -339,6 +412,14 @@ class Showcase:
             self._moving.setdefault(key, time.monotonic())
         else:
             self._moving.pop(key, None)
+
+    async def handle_imu(self, topic: str, data: Any) -> None:
+        try:
+            angle = IMUAngle.model_validate(data)
+        except ValidationError as exc:
+            logger.debug("Invalid IMUAngle on %s: %s", topic, exc)
+            return
+        self._rolls[angle.cam_id] = (angle.roll_deg, time.monotonic())
 
     # ---------------------- last known count ----------------------
     async def _store_count(self) -> float:
@@ -373,11 +454,49 @@ class Showcase:
         return REPO_ROOT / (self._app_save_dir or load_kreuzstoss_config()["save_dir"])
 
 
-def _clip_state(candidate: Candidate) -> ClipState:
+def tilt(positions: list[PositionConfig], roll_deg: float | None) -> float:
+    """Tilt of a camera in degrees: negative = looks down at the top weld, positive = looks up.
+
+    How the roll angle relates to that depends on the mounting of the camera. The configured
+    angles of its positions tell: the level view lies half-way between top and bottom.
+    """
+    def middle(spot: str) -> float | None:
+        angles = [p.roll_deg for p in positions if p.spot == spot and p.roll_deg is not None]
+        if not angles:
+            return None
+        return angles[0] + sum(angle_between(a, angles[0]) for a in angles) / len(angles)
+
+    top, bottom = middle("top"), middle("bottom")
+    if roll_deg is None or (top is None and bottom is None):
+        return 0.0
+    if top is None or bottom is None:  # the other angle is unknown, assume the usual mounting
+        known, there = (top, -_USUAL_TILT_DEG) if bottom is None else (bottom, _USUAL_TILT_DEG)
+        return angle_between(roll_deg, known) + there
+    span = angle_between(bottom, top)
+    return angle_between(roll_deg, top + span / 2) * (1 if span >= 0 else -1)
+
+
+def _touch(*paths: Path) -> None:
+    """These files were replaced: _KEEP_PREVIEWS_S starts now."""
+    for path in paths:
+        with contextlib.suppress(OSError):
+            os.utime(path)
+
+
+def _timelapse_state(timelapse: Timelapse) -> TimelapseState:
+    return TimelapseState(
+        id=timelapse.id,
+        url=f"/api/showcase/files/{timelapse.video.name}",
+        data_url=f"/api/showcase/files/{timelapse.data.name}",
+    )
+
+
+def _clip_state(shown: _Shown) -> ClipState:
+    candidate = shown.candidate
     clip, analysis = candidate.clip, candidate.analysis
     return ClipState(
         id=candidate.id,
-        url=f"/api/showcase/clips/{candidate.id}.mp4",
+        url=f"/api/showcase/files/{shown.preview.name}",
         age_s=max(0.0, time.time() - clip.recorded_at.timestamp()),
         load_cycles=clip.load_cycles,
         analysed=analysis is not None,

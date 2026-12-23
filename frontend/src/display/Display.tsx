@@ -1,10 +1,23 @@
-import { useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { ClipPlayer } from './ClipPlayer'
-import { finding, formatAge, formatCount, formatFrequency, formatMm, rigStatus } from './format'
+import { Detail, PastDetail } from './Detail'
+import {
+  counterNote,
+  finding,
+  formatAge,
+  formatCount,
+  formatFrequency,
+  rigStatus,
+} from './format'
 import { GrowthChart } from './GrowthChart'
-import { useKiosk, useMediaQuery, useScene, useShowcase } from './hooks'
+import { useKiosk, useMediaQuery, useOnScreen, useScene, useShowcase, worst } from './hooks'
 import { Odometer } from './Odometer'
+import { pastFinding, tempo } from './past'
+import { TimelapsePlayer, type Moment } from './TimelapsePlayer'
 import type { Clip, Position, ShowcaseState } from './types'
+import { hasGraphicsCard } from './webgl'
+
+const RigModel = lazy(() => import('./RigModel')) // brings a large library
 
 /** The screen is the cross section of the specimen: a steel cross, and in each of its four
  * corners the video of the weld that sits there. */
@@ -39,13 +52,30 @@ function Stage({ state, offline }: { state: ShowcaseState; offline: boolean }) {
     return p.clip && old && old.id !== p.clip.id ? { ...p, clip: old } : p
   })
   const wide = useMediaQuery('(min-width: 1100px) and (min-aspect-ratio: 5/4)') // as in the CSS
-  const [scene, choose] = useScene(positions, state.scenes, wide)
+  const { scene, choose, finish } = useScene(positions, state.scenes, {
+    automatic: wide,
+    withModel: hasGraphicsCard(),
+  })
   // The narrow page shows everything below each other, so one position is always selected.
-  const focused = positions.find((p) => p.id === scene) ?? (wide ? undefined : worst(positions))
+  const focused =
+    positions.find((p) => 'id' in scene && p.id === scene.id) ?? (wide ? undefined : worst(positions))
   const corner = CORNERS.find((c) => c.side === focused?.side && c.spot === focused.spot)
+  const [moment, setMoment] = useState<Moment | null>(null)
+  const past = wide && scene.kind === 'timelapse' ? moment : null
+
+  // Once shows the position in large, twice its time-lapse, and then all of them again
+  const onTile = (p: Position) => {
+    const large = wide && p === focused
+    if (!large) choose({ kind: 'position', id: p.id })
+    else if (scene.kind === 'position' && p.timelapse) choose({ kind: 'timelapse', id: p.id })
+    else choose({ kind: 'overview' })
+  }
+  const onSteel = ({ target }: React.MouseEvent) => {
+    if (wide && !(target as Element).closest('.tile, .chart, .model')) choose({ kind: 'model' })
+  }
 
   return (
-    <main className="stage" data-focus={wide ? corner?.corner : undefined}>
+    <main className="stage" data-focus={wide ? corner?.corner : undefined} onClick={onSteel}>
       <div className="steel plate" />
       <div className="steel bar" />
 
@@ -57,7 +87,7 @@ function Stage({ state, offline }: { state: ShowcaseState; offline: boolean }) {
         <p style={fit(1.2 * `Probe ${state.specimen}`.length, 1.9)}>Probe {state.specimen}</p>
       </header>
 
-      <Counter state={state} offline={offline} />
+      <Counter state={state} offline={offline} past={past} />
 
       {CORNERS.map((c) => {
         const here = inCorner(positions, c)
@@ -74,10 +104,20 @@ function Stage({ state, offline }: { state: ShowcaseState; offline: boolean }) {
                   position={p}
                   latest={state.positions.find(({ id }) => id === p.id)?.clip ?? null}
                   onShown={(clip) => setOnScreen((old) => ({ ...old, [p.id]: clip }))}
-                  large={wide && p.id === scene}
-                  selected={p.id === focused?.id}
-                  onClick={() => choose(wide && p.id === scene ? null : p.id)}
-                />
+                  large={wide && p === focused}
+                  selected={p === focused}
+                  onClick={() => onTile(p)}
+                >
+                  {wide && p === focused && p.timelapse && (
+                    <TimelapsePlayer
+                      timelapse={p.timelapse}
+                      rotate180={p.rotate_180}
+                      running={scene.kind === 'timelapse'}
+                      onMoment={setMoment}
+                      onEnd={finish}
+                    />
+                  )}
+                </Tile>
               ))}
             </div>
             <svg className="weld" viewBox="0 0 100 100" aria-hidden>
@@ -89,12 +129,13 @@ function Stage({ state, offline }: { state: ShowcaseState; offline: boolean }) {
 
       {CORNERS.map((c) => {
         const p = worst(inCorner(positions, c))
+        const grown = past && c === corner ? past.grown : 1
         return (
           p?.clip && (
             <div className="toe" data-corner={c.corner} data-cracked={p.clip.cracks.length > 0} key={c.corner}>
               <p className="overview">{finding(p.clip)}</p>
               <svg viewBox="0 0 100 24" aria-hidden>
-                <path d="M0 8 11 10 17 7 28 11 37 9 44 13 56 10 66 13 74 11 86 13 100 12 86 15 74 13 66 16 56 13 44 17 37 14 28 16 17 13 11 16 0 15Z" />
+                <path transform={`scale(${grown} 1)`} d="M0 8 11 10 17 7 28 11 37 9 44 13 56 10 66 13 74 11 86 13 100 12 86 15 74 13 66 16 56 13 44 17 37 14 28 16 17 13 11 16 0 15Z" />
               </svg>
             </div>
           )
@@ -108,12 +149,25 @@ function Stage({ state, offline }: { state: ShowcaseState; offline: boolean }) {
 
       {focused?.clip && (
         <>
-          <Detail position={focused} key={focused.id} />
+          {past ? <PastDetail moment={past} /> : <Detail position={focused} key={focused.id} />}
+          {!wide && focused.timelapse && (
+            <Past position={focused} moment={moment} onMoment={setMoment} key={`${focused.id} past`} />
+          )}
           <section className="chart">
-            <GrowthChart positions={positions} focus={focused.id} />
+            <GrowthChart positions={positions} focus={focused.id} moment={moment} />
           </section>
         </>
       )}
+
+      <Suspense>
+        <RigModel
+          state={{ ...state, positions }}
+          offline={offline}
+          wide={wide}
+          active={!wide || scene.kind === 'model'}
+          onClose={() => choose({ kind: 'overview' })}
+        />
+      </Suspense>
     </main>
   )
 }
@@ -123,24 +177,15 @@ function fit(characters: number, max: number) {
   return { '--fit': `${Math.min(max, 56 / characters)}rem` } as React.CSSProperties
 }
 
-/** The position with the longest crack. */
-function worst(positions: Position[]): Position | undefined {
-  const score = ({ clip }: Position) =>
-    clip ? (clip.longest_mm ?? 0) + (clip.cracks.length > 0 ? 1e-3 : 0) : -1
-  return [...positions].sort((a, b) => score(b) - score(a))[0]
+interface CounterProps {
+  state: ShowcaseState
+  offline: boolean
+  past: Moment | null // the counter runs along with the time-lapse and meets the present again
 }
 
-function Counter({ state, offline }: { state: ShowcaseState; offline: boolean }) {
+function Counter({ state, offline, past }: CounterProps) {
   const { cycles } = state
   const progress = cycles?.target ? Math.min(1, cycles.count / cycles.target) : null
-  const note = offline
-    ? 'Verbindung unterbrochen, gezeigt wird der letzte Stand'
-    : state.demo
-      ? 'Demo mit erfundenen Messwerten'
-      : cycles && !cycles.fresh
-        ? `Zähler ohne Signal, Stand ${formatAge(cycles.age_s)}`
-        : null
-
   return (
     <>
       <div className="fact overview">
@@ -158,11 +203,15 @@ function Counter({ state, offline }: { state: ShowcaseState; offline: boolean })
       <div className="counter">
         <h2 aria-hidden>{cycles ? 'Lastwechsel' : 'Aufnahmen'}</h2>
         {cycles ? (
-          <Odometer count={cycles.count} frequencyHz={cycles.frequency_hz} ageS={cycles.age_s} />
+          <Odometer
+            {...(past?.cyclesPerS && past.load_cycles !== null
+              ? { count: past.load_cycles, frequencyHz: past.cyclesPerS, ageS: 0 }
+              : { count: cycles.count, frequencyHz: cycles.frequency_hz, ageS: cycles.age_s })}
+          />
         ) : (
           <span className="odometer">{formatCount(state.clip_count)}</span>
         )}
-        <p>{note}</p>
+        <p>{counterNote(state, offline)}</p>
       </div>
       <div className="fact overview">
         {cycles?.target && progress !== null ? (
@@ -189,9 +238,10 @@ interface TileProps {
   large: boolean
   selected: boolean
   onClick: () => void
+  children?: React.ReactNode // on top of the clip
 }
 
-function Tile({ position, latest, onShown, large, selected, onClick }: TileProps) {
+function Tile({ position, latest, onShown, large, selected, onClick, children }: TileProps) {
   const { label, clip } = position
   return (
     <button type="button" className="tile" aria-pressed={selected} disabled={!clip} onClick={onClick}>
@@ -204,6 +254,7 @@ function Tile({ position, latest, onShown, large, selected, onClick }: TileProps
             onShown={onShown}
           />
         )}
+        {children}
       </span>
       <span className="caption">
         <b>{label}</b>
@@ -216,30 +267,34 @@ function Tile({ position, latest, onShown, large, selected, onClick }: TileProps
   )
 }
 
-function Detail({ position }: { position: Position }) {
-  const { label, clip } = position
-  if (!clip) return null
-  const count = clip.cracks.length
-  const [value, meaning] = !clip.analysed
-    ? ['Rohvideo', 'Die Auswertung dieser Aufnahme folgt noch.']
-    : count === 0
-      ? ['Kein Riss', 'an dieser Schweißnaht gefunden']
-      : clip.longest_mm === null
-        ? ['Riss gefunden', 'Seine Länge wurde nicht gemessen.']
-        : [
-            formatMm(clip.longest_mm),
-            count === 1
-              ? 'lang ist der Riss an dieser Schweißnaht'
-              : `lang ist der längste von ${count} Rissen an dieser Schweißnaht`,
-          ]
+interface PastProps {
+  position: Position
+  moment: Moment | null
+  onMoment: (moment: Moment | null) => void
+}
+
+/** Time-lapse on the narrow page, where the counter at the top is out of sight. */
+function Past({ position, moment, onMoment }: PastProps) {
+  const box = useRef<HTMLElement>(null)
+  const onScreen = useOnScreen(box)
   return (
-    <section className="detail" data-measured={clip.longest_mm !== null && count > 0}>
-      <h2>{label}</h2>
-      <p className="value">{value}</p>
-      <p className="meaning">{meaning}</p>
-      <p className="when">
-        Aufgenommen {formatAge(clip.age_s)}
-        {clip.load_cycles !== null && ` bei ${formatCount(clip.load_cycles)} Lastwechseln`}
+    <section className="past" ref={box}>
+      <h2>Zeitraffer</h2>
+      <p>{moment && tempo(moment)}</p>
+      <div className="picture">
+        <TimelapsePlayer
+          timelapse={position.timelapse!}
+          rotate180={position.rotate_180}
+          running={onScreen}
+          onMoment={onMoment}
+        />
+      </div>
+      <p className="caption">
+        <b>{position.label}</b>
+        {moment?.load_cycles != null && <span>{formatCount(moment.load_cycles)} Lastwechsel</span>}
+        <span className="length" data-cracked={!!moment?.cracks.length}>
+          {moment && pastFinding(moment)}
+        </span>
       </p>
     </section>
   )

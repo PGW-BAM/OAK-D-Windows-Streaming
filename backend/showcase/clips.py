@@ -17,13 +17,14 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .config import PositionConfig
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 ANALYSIS_SUFFIX = ".analysis.json"
 
@@ -113,12 +114,21 @@ class GrowthPoint:
     length_mm: float
 
 
+@dataclass(frozen=True)
+class Recorded:
+    """A recording of the past. Its video may have been deleted since."""
+    clip: Clip
+    analysis: ClipAnalysis | None
+    has_video: bool
+
+
 # ---------------------------------------------------------------------------
 # Position matching
 # ---------------------------------------------------------------------------
 
-def _angle_between(a: float, b: float) -> float:
-    return abs((a - b + 180.0) % 360.0 - 180.0)
+def angle_between(a: float, b: float) -> float:
+    """From b to a the short way round, -180..180."""
+    return (a - b + 180.0) % 360.0 - 180.0
 
 
 def match_position(
@@ -136,7 +146,7 @@ def match_position(
         if p.roll_deg is not None:
             if roll_deg is None:
                 continue
-            distance += _angle_between(roll_deg, p.roll_deg) / p.roll_tolerance_deg
+            distance += abs(angle_between(roll_deg, p.roll_deg)) / p.roll_tolerance_deg
             if distance > 1:
                 continue
         if p.drive_a is not None:
@@ -176,6 +186,7 @@ class ClipIndex:
 
         self.candidates: dict[str, list[Candidate]] = {}
         self.growth: dict[str, list[GrowthPoint]] = {}
+        self.history: dict[str, list[Recorded]] = {}  # oldest first
         self.clip_count = 0
         self.analysed_count = 0
         self.unmatched_count = 0
@@ -329,6 +340,7 @@ class ClipIndex:
         analysed: dict[str, list[Candidate]] = {}
         raw: dict[str, list[Candidate]] = {}
         growth: dict[str, list[GrowthPoint]] = {}
+        history: dict[str, list[Recorded]] = {}
         analysed_count = unmatched = 0
 
         newest_first = sorted(
@@ -340,6 +352,9 @@ class ClipIndex:
             if clip.position_id is None:
                 unmatched += 1
                 continue
+            history.setdefault(clip.position_id, []).append(
+                Recorded(clip, analysis, key in self._videos)
+            )
             if analysis is not None and analysis.longest_mm is not None:
                 growth.setdefault(clip.position_id, []).append(
                     GrowthPoint(clip.recorded_at, clip.load_cycles, analysis.longest_mm)
@@ -356,6 +371,7 @@ class ClipIndex:
                 best.append(Candidate(clip, clip.video, analysis))
 
         self.growth = {pid: points[::-1] for pid, points in growth.items()}
+        self.history = {pid: recorded[::-1] for pid, recorded in history.items()}
         self.candidates = {
             p.id: analysed.get(p.id, []) + raw.get(p.id, []) for p in self._positions
         }
@@ -383,7 +399,7 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def thin_out(points: list[GrowthPoint], limit: int) -> list[GrowthPoint]:
+def thin_out(points: list[T], limit: int) -> list[T]:
     """Evenly spaced selection that keeps the first and the last point."""
     if len(points) <= limit:
         return points

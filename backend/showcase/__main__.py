@@ -54,7 +54,7 @@ def main() -> None:
         sys.exit(f"Please check {args.config}:\n{exc}")
     tracker = LoadCycleTracker(mqtt_settings.load_cycles.stale_after_s)
     if args.demo:
-        from .demo import DemoRig  # needs OpenCV, the real display does not
+        from .demo import DemoRig
 
         rig = DemoRig(settings, tracker)
         showcase = Showcase(rig.settings, tracker, demo=rig.run)

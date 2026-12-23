@@ -16,17 +16,17 @@ import pytest
 from fastapi import FastAPI
 
 from backend.mqtt.load_cycles import LoadCycleTracker
-from backend.mqtt.models import DrivePosition, LoadCycleCount
+from backend.mqtt.models import DrivePosition, IMUAngle, LoadCycleCount
 from backend.mqtt.topics import Topics
 from backend.showcase import __main__ as entry_point
 from backend.showcase import display as display_module
 from backend.showcase.__main__ import main
 from backend.showcase.clips import ClipAnalysis, Crack, write_analysis
 from backend.showcase.config import (
-    SHOWCASE_YAML, BrowserConfig, PreviewConfig, ServerConfig, ShowcaseSettings,
+    SHOWCASE_YAML, BrowserConfig, PositionConfig, PreviewConfig, ServerConfig, ShowcaseSettings,
     load_showcase_settings,
 )
-from backend.showcase.display import Showcase
+from backend.showcase.display import Showcase, tilt
 from backend.showcase.server import create_app
 
 
@@ -285,6 +285,51 @@ async def test_moving_drives(settings: ShowcaseSettings, monkeypatch: pytest.Mon
     await showcase.handle_drive_position(topic, {"broken": 1})
 
 
+async def test_model_follows_the_measured_angle(
+    settings: ShowcaseSettings, recordings: Path, previews: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    showcase = Showcase(settings, LoadCycleTracker(5.0))
+    assert [(c.cam_id, c.side, c.tilt_deg, c.live) for c in showcase.state().cameras] == [
+        ("cam1", "front", 0, False), ("cam2", "back", 0, False),
+    ]
+    _clip(recordings, minutes_ago=2, roll_deg_start=-44.0, roll_deg_end=-44.0)
+    await _scan(showcase)
+    camera = showcase.state().cameras[0]
+    assert (camera.tilt_deg, camera.live) == (46, False)  # nothing measured: the last recording
+
+    message = IMUAngle(cam_id="cam1", roll_deg=-100.0, pitch_deg=1.0).model_dump(mode="json")
+    await showcase.handle_imu(Topics.telemetry_imu("cam1"), message)
+    camera = showcase.state().cameras[0]
+    assert (camera.tilt_deg, camera.live) == (-10, True)
+    later = time.monotonic() + 60
+    monkeypatch.setattr(display_module.time, "monotonic", lambda: later)
+    assert showcase.state().cameras[0].live is False
+    await showcase.handle_imu(Topics.telemetry_imu("cam1"), {"broken": 1})
+
+
+def _at(spot: str, roll: float | None) -> PositionConfig:
+    return PositionConfig(
+        id=f"p{roll}".replace("-", "m").replace(".", "_").lower(), label="", cam_id="cam1",
+        side="front", spot=spot, roll_deg=roll,
+    )
+
+
+@pytest.mark.parametrize(("top", "bottom", "roll", "expected"), [
+    (-135, -45, -135, -45),   # looks down at the top weld
+    (-135, -45, -90, 0),
+    (45, 135, 120, 30),
+    (135, 45, 120, -30),      # mounted the other way round
+    (170, -100, -145, 0),     # across +-180
+    (-130, None, -100, -15),  # only one position: 45 degrees are assumed
+    (None, None, 12, 0),
+])
+def test_tilt_follows_from_the_configured_positions(
+    top: float | None, bottom: float | None, roll: float, expected: float
+) -> None:
+    assert tilt([_at("top", top), _at("bottom", bottom)], roll) == pytest.approx(expected)
+
+
 async def test_camera_app_may_be_off(settings: ShowcaseSettings) -> None:
     showcase = Showcase(
         settings.model_copy(update={"camera_app_url": "http://127.0.0.1:9"}), LoadCycleTracker(5.0)
@@ -338,7 +383,7 @@ async def test_server_only_hands_out_known_clips(
         assert (part.status_code, part.content) == (206, b"234")
         assert part.headers["content-type"] == "video/mp4"
         for bad in ("secret", "0" * 16, "..%2F..%2Fsecret"):
-            assert (await http.get(f"/api/showcase/clips/{bad}.mp4")).status_code == 404
+            assert (await http.get(f"/api/showcase/files/{bad}.mp4")).status_code == 404
         assert (await http.get("/api/showcase/logo")).status_code == 404
 
 

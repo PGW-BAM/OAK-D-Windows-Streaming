@@ -10,18 +10,18 @@ interface Props {
   cracks: Crack[]
   ratio: number
   rotate180: boolean
-  large: boolean
+  view: 'small' | 'large' | 'timelapse' // large draws them bit by bit, timelapse at once
 }
 
 /** Outlines the detected cracks, so that the crack itself stays visible inside the outline. */
-export function CrackOverlay({ cracks, ratio, rotate180, large }: Props) {
+export function CrackOverlay({ cracks, ratio, rotate180, view }: Props) {
   const id = useId()
   const height = WIDTH / ratio
   const place = ([x, y]: Point): Point =>
     rotate180 ? [(1 - x) * WIDTH, (1 - y) * height] : [x * WIDTH, y * height]
 
   return (
-    <svg className="cracks" data-large={large} viewBox={`0 0 ${WIDTH} ${height}`} aria-hidden>
+    <svg className="cracks" data-view={view} viewBox={`0 0 ${WIDTH} ${height}`} aria-hidden>
       {cracks.map((crack, i) => {
         if (crack.path.length < 2) return null
         const points = crack.path.map(place)
@@ -35,7 +35,7 @@ export function CrackOverlay({ cracks, ratio, rotate180, large }: Props) {
             <g mask={`url(#${id}${i})`}>
               <path className="outline" d={d} pathLength={1} />
             </g>
-            {large && crack.length_mm !== null && (
+            {view !== 'small' && crack.length_mm !== null && (
               <Dimension points={points} label={formatMm(crack.length_mm)} />
             )}
           </g>
@@ -49,7 +49,8 @@ export function CrackOverlay({ cracks, ratio, rotate180, large }: Props) {
 function Dimension({ points, label }: { points: Point[]; label: string }) {
   const [[x0, y0], [x1, y1]] = [points[0], points[points.length - 1]].sort((a, b) => a[0] - b[0])
   const tilt = Math.atan2(y1 - y0, x1 - x0)
-  const angle = Math.abs(tilt) < 0.2 ? 0 : tilt // nearly level: a level line looks calmer
+  // A level line looks calmer. The direction of a very short crack means nothing.
+  const angle = Math.abs(tilt) < 0.2 || Math.hypot(x1 - x0, y1 - y0) < 60 ? 0 : tilt
   const [ux, uy] = [Math.cos(angle), Math.sin(angle)]
   const length = (x1 - x0) * ux + (y1 - y0) * uy
   const across = points.map(([x, y]) => (y - y0) * ux - (x - x0) * uy) // distance from the line

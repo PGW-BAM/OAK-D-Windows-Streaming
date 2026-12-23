@@ -104,3 +104,4 @@ class Topics:
     HEALTH_ALL = "health/#"
     ERROR_ALL = "error/#"
     CMD_IMU_CHECK_ALL = "cmd/cam/+/imu_check"
+    TELEMETRY_IMU_ALL = "telemetry/cam/+/imu"

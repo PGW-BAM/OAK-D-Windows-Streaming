@@ -30,8 +30,22 @@ class PositionConfig(_Section):
 
 
 class ScenesConfig(_Section):
+    """One round: overview, one position in large, its time-lapse, the 3D model. 0 = leave out."""
     overview_s: float = Field(default=40.0, gt=0)
-    focus_s: float = Field(default=14.0, ge=0)  # 0 = never leave the overview
+    focus_s: float = Field(default=14.0, ge=0)
+    timelapse_s: float = Field(default=12.0, ge=0)
+    model_s: float = Field(default=30.0, ge=0)
+
+
+class ModelConfig(_Section):
+    """Sizes of the 3D model in mm."""
+    plate_thickness: float = Field(default=25.0, gt=0)
+    plate_width: float = Field(default=100.0, gt=0)
+    plate_length: float = Field(default=600.0, gt=0)
+    grip_width: float = Field(default=150.0, gt=0)
+    grip_length: float = Field(default=125.0, gt=0)
+    working_distance: float = Field(default=300.0, gt=0)
+    lens_to_pivot: float = Field(default=38.0, ge=0)
 
 
 class PreviewConfig(_Section):
@@ -67,6 +81,7 @@ class ShowcaseSettings(_Section):
     scan_interval_s: float = Field(default=5.0, gt=0)
     positions: list[PositionConfig] = Field(min_length=1)
     scenes: ScenesConfig = Field(default_factory=ScenesConfig)
+    model: ModelConfig = Field(default_factory=ModelConfig)
     preview: PreviewConfig = Field(default_factory=PreviewConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)

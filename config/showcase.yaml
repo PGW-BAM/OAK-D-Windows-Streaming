@@ -26,9 +26,22 @@ positions:
   - {id: back_top,     label: "Hinten oben",  cam_id: cam2, side: back,  spot: top,    roll_deg: 45}
   - {id: back_bottom,  label: "Hinten unten", cam_id: cam2, side: back,  spot: bottom, roll_deg: 135}
 
+# The display repeats these scenes, with another position every round. 0 = leave the scene out.
 scenes:
   overview_s: 40                  # all positions
-  focus_s: 14                     # then one position in large, the next one after the next overview
+  focus_s: 14                     # one position in large
+  timelapse_s: 12                 # how its crack grew since the first recording
+  model_s: 30                     # the rig behind the curtain as a moving 3D model
+
+# Sizes of the 3D model in mm, the same as in config/sim_rig.yaml of the Pi project.
+model:
+  plate_thickness: 25
+  plate_width: 100                # at the welds
+  plate_length: 600
+  grip_width: 150
+  grip_length: 125                # clamped at each end
+  working_distance: 300           # lens to plate
+  lens_to_pivot: 38               # the tilt axis lies this far in front of the lens
 
 # Browsers cannot play the recorded MJPEG files, so the display makes small H.264 copies.
 preview:

@@ -240,7 +240,9 @@ Topics.status_load_cycles()       # "status/machine/load_cycles"
 ## Showcase Display (`backend/showcase/`)
 
 A separate, read-only process on port 8100 for visitors, see `SHOWCASE_DISPLAY.md`. It shares the
-MQTT client and the sidecar files with the camera app, but no memory and no cameras.
+MQTT client and the sidecar files with the camera app, but no memory and no cameras. Its 3D model
+takes the camera angles from `telemetry/cam/+/imu`, and its sizes from the digital twin of the Pi
+project.
 
 ---
 

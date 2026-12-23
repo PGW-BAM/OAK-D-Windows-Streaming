@@ -37,13 +37,15 @@ def create_app(showcase: Showcase) -> FastAPI:
     async def state() -> ShowcaseState:
         return showcase.state()
 
-    @app.get("/api/showcase/clips/{clip_id}.mp4")
-    async def clip(clip_id: str) -> FileResponse:
-        path = showcase.preview_file(clip_id)
+    @app.get("/api/showcase/files/{name}")
+    async def file(name: str) -> FileResponse:
+        """A clip or a time-lapse, whose names change with their content."""
+        path = showcase.file(name)
         if path is None or not path.is_file():
-            raise HTTPException(404, "Unknown clip")
+            raise HTTPException(404, "Unknown file")
+        media_type = "video/mp4" if path.suffix == ".mp4" else "application/json"
         return FileResponse(
-            path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=3600"}
+            path, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"}
         )
 
     @app.get("/api/showcase/logo")

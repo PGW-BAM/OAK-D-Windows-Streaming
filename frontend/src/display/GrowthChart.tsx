@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { formatAxis, formatCount, formatMm } from './format'
+import type { Moment } from './TimelapsePlayer'
 import type { Position } from './types'
 
 interface Props {
   positions: Position[]
   focus: string
+  moment: Moment | null // of the time-lapse, the curve is then drawn up to there
 }
 
 interface Line {
@@ -20,8 +22,17 @@ function niceTicks(max: number, count: number): number[] {
   return Array.from({ length: Math.floor(max / step + 1e-9) + 1 }, (_, i) => i * step)
 }
 
+/** Height of a curve at x, between its points as well. */
+function heightAt(points: Line['points'], x: number): number {
+  const after = points.findIndex((p) => p.x >= x)
+  if (after < 0) return points[points.length - 1].y
+  if (after === 0) return points[0].y
+  const [a, b] = [points[after - 1], points[after]]
+  return a.y + ((b.y - a.y) * (x - a.x)) / (b.x - a.x)
+}
+
 /** Crack length over load cycles, or over time as long as no counter is connected. */
-export function GrowthChart({ positions, focus }: Props) {
+export function GrowthChart({ positions, focus, moment }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0, em: 16 })
   const [pointer, setPointer] = useState<number | null>(null)
@@ -56,7 +67,11 @@ export function GrowthChart({ positions, focus }: Props) {
         <p>Sobald mehrere Aufnahmen ausgewertet sind, wächst hier die Risskurve.</p>
       ) : (
         size.width > 0 && (
-          <Plot {...{ lines, focus, byCycles, size, pointer }} onPointer={setPointer} />
+          <Plot
+            {...{ lines, focus, byCycles, size, pointer }}
+            until={moment && (byCycles ? moment.load_cycles : moment.time)}
+            onPointer={setPointer}
+          />
         )
       )}
     </div>
@@ -68,11 +83,13 @@ interface PlotProps {
   focus: string
   byCycles: boolean
   size: { width: number; height: number; em: number }
+  until: number | null
   pointer: number | null // horizontal position in px
   onPointer: (x: number | null) => void
 }
 
-function Plot({ lines, focus, byCycles, size, pointer, onPointer }: PlotProps) {
+function Plot({ lines, focus, byCycles, size, until, pointer, onPointer }: PlotProps) {
+  const clip = useId()
   const { width, height, em } = size
   const left = 2 * em
   const longest = Math.max(...lines.map((line) => line.label.length))
@@ -101,13 +118,17 @@ function Plot({ lines, focus, byCycles, size, pointer, onPointer }: PlotProps) {
 
   const main = lines.find((line) => line.id === focus)
   const last = main?.points[main.points.length - 1]
-  const picked =
-    main && pointer !== null
-      ? main.points.reduce((a, b) =>
-          Math.abs(sx(b.x) - pointer) < Math.abs(sx(a.x) - pointer) ? b : a,
-        )
-      : null
+  const nearest = (x: number) => (a: Line['points'][0], b: Line['points'][0]) =>
+    Math.abs(sx(b.x) - x) < Math.abs(sx(a.x) - x) ? b : a
+  const picked = main && pointer !== null ? main.points.reduce(nearest(pointer)) : null
+  const running =
+    main && until !== null && !picked ? { x: until, y: heightAt(main.points, until) } : null
   const readout = picked && `${formatMm(picked.y)} ${byCycles ? 'bei' : 'am'} ${describe(picked.x)}`
+  const dot = picked ?? running ?? last
+
+  function polyline(line: Line) {
+    return line.points.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ')
+  }
 
   function describe(x: number) {
     return byCycles
@@ -153,13 +174,19 @@ function Plot({ lines, focus, byCycles, size, pointer, onPointer }: PlotProps) {
         <polyline
           key={line.id}
           className="curve"
-          data-main={line.id === focus}
-          points={line.points.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ')}
+          data-main={line.id === focus && !running}
+          points={polyline(line)}
         />
       ))}
-      {(picked ?? last) && (
-        <circle className="end" cx={sx((picked ?? last)!.x)} cy={sy((picked ?? last)!.y)} r={0.38 * em} />
+      {main && running && (
+        <>
+          <clipPath id={clip}>
+            <rect width={sx(running.x)} height={height} />
+          </clipPath>
+          <polyline className="curve" data-main clipPath={`url(#${clip})`} points={polyline(main)} />
+        </>
       )}
+      {dot && <circle className="end" cx={sx(dot.x)} cy={sy(dot.y)} r={0.38 * em} />}
       {ends.map((line, i) => (
         <text
           key={line.id}

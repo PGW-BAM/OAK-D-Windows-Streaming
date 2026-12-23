@@ -17,6 +17,25 @@ export interface Clip {
   cracks_drawn_in: boolean
 }
 
+export interface Timelapse {
+  id: string
+  url: string
+  data_url: string
+}
+
+/** What data_url returns: which recording each frame of the video shows. */
+export interface TimelapseData {
+  seconds: number
+  frames: Frame[] // evenly spaced
+}
+
+export interface Frame {
+  time: number
+  load_cycles: number | null
+  length_mm: number | null // longest crack, null before the first analysis
+  cracks: Crack[]
+}
+
 export interface CurvePoint {
   time: number // seconds since the epoch
   load_cycles: number | null
@@ -31,6 +50,7 @@ export interface Position {
   spot: 'top' | 'bottom'
   rotate_180: boolean
   clip: Clip | null
+  timelapse: Timelapse | null
   curve: CurvePoint[]
 }
 
@@ -48,6 +68,31 @@ export interface Activity {
   next_cycle_in_s: number | null
 }
 
+export interface Camera {
+  cam_id: string
+  side: 'front' | 'back'
+  tilt_deg: number // 0 = level, positive = looks up
+  live: boolean // false = not measured right now, angle of the last recording
+}
+
+export interface Scenes {
+  overview_s: number
+  focus_s: number
+  timelapse_s: number
+  model_s: number
+}
+
+/** Sizes in mm. */
+export interface Model {
+  plate_thickness: number
+  plate_width: number
+  plate_length: number
+  grip_width: number
+  grip_length: number
+  working_distance: number
+  lens_to_pivot: number
+}
+
 export interface ShowcaseState {
   demo: boolean
   title: string
@@ -59,5 +104,7 @@ export interface ShowcaseState {
   clip_count: number
   analysed_count: number
   activity: Activity
-  scenes: { overview_s: number; focus_s: number }
+  cameras: Camera[]
+  scenes: Scenes
+  model: Model
 }

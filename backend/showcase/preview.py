@@ -17,7 +17,7 @@ from .config import PreviewConfig
 logger = logging.getLogger(__name__)
 
 _THREADS = 2  # stay small next to the running recording
-_MILLISECONDS = Fraction(1, 1000)
+MILLISECONDS = Fraction(1, 1000)
 
 # Decoding the JPEGs is what costs CPU time, ~30 ms per MB, and a 4K frame has several MB.
 # This allows 1080p at 60 fps and 4K at 15 fps; PreviewConfig.max_fps limits further.
@@ -74,10 +74,10 @@ def _transcode(
             if first is None:
                 first = frame.time
             if out_stream is None:
-                out_stream = _add_h264(dst, frame.width, frame.height, fps, cfg)
+                out_stream = add_h264(dst, frame.width, frame.height, fps, cfg)
             picture = frame.reformat(out_stream.width, out_stream.height, format="yuv420p")
             picture.pts = round((frame.time - first) * 1000)
-            picture.time_base = _MILLISECONDS
+            picture.time_base = MILLISECONDS
             dst.mux(out_stream.encode(picture))
             frames += 1
     if out_stream is not None:
@@ -85,16 +85,17 @@ def _transcode(
     return frames
 
 
-def _add_h264(
+def add_h264(
     dst: av.container.OutputContainer, width: int, height: int, fps: float, cfg: PreviewConfig
 ) -> av.VideoStream:
+    """Stream that every browser plays. Its time base is one millisecond."""
     out_width = min(cfg.width, width) // 2 * 2
     stream = dst.add_stream("libx264", rate=max(1, round(fps)))
     stream.width = out_width
     stream.height = round(height * out_width / width / 2) * 2
     stream.pix_fmt = "yuv420p"
-    stream.time_base = _MILLISECONDS
-    stream.codec_context.time_base = _MILLISECONDS
+    stream.time_base = MILLISECONDS
+    stream.codec_context.time_base = MILLISECONDS
     stream.codec_context.thread_count = _THREADS
     stream.options = {
         "crf": str(cfg.crf),

@@ -1,4 +1,4 @@
-import type { Activity, Clip } from './types'
+import type { Activity, Clip, ShowcaseState } from './types'
 
 const whole = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 })
 const tenths = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
@@ -19,6 +19,20 @@ export function formatAge(seconds: number): string {
   return `vor ${Math.floor(seconds / 86400)} Tagen`
 }
 
+/** 5400 -> "90 Minuten", 104400 -> "29 Stunden", 400000 -> "5 Tage" */
+export function formatSpan(seconds: number): string {
+  if (seconds < 2 * 3600) return `${Math.round(seconds / 60)}\u00a0Minuten`
+  if (seconds < 2 * 86400) return `${Math.round(seconds / 3600)}\u00a0Stunden`
+  return `${Math.round(seconds / 86400)}\u00a0Tage`
+}
+
+/** What visitors have to know about the number of load cycles, if there is anything. */
+export function counterNote({ demo, cycles }: ShowcaseState, offline: boolean): string | null {
+  if (offline) return 'Verbindung unterbrochen, gezeigt wird der letzte Stand'
+  if (demo) return 'Demo mit erfundenen Messwerten'
+  return cycles && !cycles.fresh ? `Zähler ohne Signal, Stand ${formatAge(cycles.age_s)}` : null
+}
+
 /** What the crack analysis says about a clip, in a word or two. */
 export function finding(clip: Clip | null): string {
   if (!clip) return ''
@@ -27,7 +41,7 @@ export function finding(clip: Clip | null): string {
   return clip.longest_mm === null ? 'Riss' : formatMm(clip.longest_mm)
 }
 
-const cameraName = (id: string) => `Kamera ${id.replace(/^cam/, '')}`
+export const cameraName = (id: string) => `Kamera ${id.replace(/^cam/, '')}`
 
 export function rigStatus({ recording, moving, next_cycle_in_s }: Activity): string | null {
   if (recording) return `${cameraName(recording)} nimmt gerade auf`
